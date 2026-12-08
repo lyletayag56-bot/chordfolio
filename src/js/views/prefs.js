@@ -4,6 +4,8 @@ import { saveFile, canSaveFiles, inArtifact } from '../platform.js';
 import { toast, copyOrShow, confirmDialog } from '../ui.js';
 import { INSTRUMENT_LABEL } from './shared.js';
 import { BUILTIN_SONGS } from '../library.js';
+import { webImportAvailable, cleanRelay, fetchPage } from '../relay.js';
+import { searchUrl, pageData } from '../webimport.js';
 
 export function mountPrefs(el, ctx) {
   const { store } = ctx;
@@ -44,9 +46,24 @@ export function mountPrefs(el, ctx) {
           ${hidden ? `<button type="button" class="btn" data-act="restore">Bring back ${plural(hidden, 'hidden starter')}</button>` : ''}
         </p>
       </section>
+      ${webImportAvailable ? `<section class="card relay">
+        <h2 class="h2">Finding songs on the web</h2>
+        <p>Import can search Ultimate Guitar and read chord pages for you. A web page may not read other sites itself, so the request goes through a relay. Without one of your own, Chordfolio uses a shared public relay that is often slow or down.</p>
+        <label class="fld"><span>Relay address <small>leave empty to use the shared one</small></span><input name="relay" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-relay.your-name.workers.dev" value="${esc(p.relay || '')}"></label>
+        <p class="row-btns"><button type="button" class="btn" data-act="test-relay">Test it</button><span class="relay-out muted" role="status"></span></p>
+        <details class="bm-how">
+          <summary>Set up your own relay (free, about five minutes)</summary>
+          <ol>
+            <li>Make a free account at <b>cloudflare.com</b>. Open <b>Workers &amp; Pages</b>, create a Worker, and deploy it as it is.</li>
+            <li>Press <b>Edit code</b>, replace everything there with the relay code, and deploy. <button type="button" class="link" data-act="copy-relay">Copy the relay code</button></li>
+            <li>Copy the Worker's address (it ends in <code>.workers.dev</code>) into the box above.</li>
+          </ol>
+          <p class="muted small">The relay fetches one page for each search and each song you add, and answers only this site. Sites can still refuse it; the browser button on the Import page always works.</p>
+        </details>
+      </section>` : ''}
       <section class="card about">
         <h2 class="h2">About the starter songs</h2>
-        <p>The ${plural(BUILTIN_SONGS.length, 'song')} Chordfolio starts with are hymns, carols and folk songs whose words and music are in the public domain. Chordfolio does not copy lyrics from other sites. To add any other song, use <a href="#import">Import</a>: search the web for its chords, copy them, and paste them in. Chords written above the words are converted into a chart you can transpose.</p>
+        <p>The ${plural(BUILTIN_SONGS.length, 'song')} Chordfolio starts with are hymns, carols and folk songs whose words and music are in the public domain. Nothing else ships with Chordfolio. To add any other song, use <a href="#import">Import</a>${webImportAvailable ? ': search for it and press Add, or paste a chord sheet' : ': look it up on the web, copy its chords, and paste them in'}. Songs you bring in from other sites are for your own playing; their words and music belong to their writers.</p>
         <p class="muted">Keyboard: <kbd>/</kbd> searches songs. In a set, <kbd>←</kbd> <kbd>→</kbd> change song, and <kbd>Page Down</kbd> scrolls, then moves on at the end of a song, so page-turner pedals work.</p>
       </section>
     </div>`;
@@ -65,6 +82,12 @@ export function mountPrefs(el, ctx) {
     if (t.type === 'radio') store.setPrefs({ [t.name]: t.value });
     else if (t.type === 'checkbox') store.setPrefs({ [t.name]: t.checked });
     else if (t.type === 'range') store.setPrefs({ [t.name]: Number(t.value) });
+    else if (t.name === 'relay') {
+      const clean = cleanRelay(t.value);
+      if (t.value.trim() && !clean) { toast('That is not a web address. It should start with https://'); return; }
+      store.setPrefs({ relay: clean });
+      t.value = clean;
+    }
   };
   const onClick = async e => {
     const b = e.target.closest('[data-act]');
@@ -79,6 +102,25 @@ export function mountPrefs(el, ctx) {
       }
     } else if (b.dataset.act === 'copy-backup') {
       copyOrShow(json(), 'Backup');
+    } else if (b.dataset.act === 'test-relay') {
+      const out = el.querySelector('.relay-out');
+      const input = el.querySelector('[name=relay]');
+      const relay = cleanRelay(input.value);
+      out.textContent = 'Testing…';
+      b.disabled = true;
+      try {
+        const html = await fetchPage(searchUrl('amazing grace'), { relay });
+        out.textContent = pageData(html) ? `Working: Ultimate Guitar answered through ${relay ? 'your relay' : 'the shared relay'}.` : 'The relay answered, but not with a page Chordfolio can read.';
+      } catch (err) {
+        out.textContent = err && err.code === 'offline' ? 'You are offline.' : err && err.code === 'refused' ? 'The relay works, but Ultimate Guitar turned it away.' : relay ? 'No answer from your relay. Check the address, and that the relay code names this site.' : 'No answer from the shared relay just now.';
+      }
+      if (b.isConnected) b.disabled = false;
+    } else if (b.dataset.act === 'copy-relay') {
+      try {
+        const res = await fetch('relay/worker.js');
+        if (!res.ok) throw new Error('missing');
+        copyOrShow(await res.text(), 'Relay code');
+      } catch { toast('The relay code could not be loaded. It is the file relay/worker.js beside this page.'); }
     } else if (b.dataset.act === 'restore') {
       if (await confirmDialog('Bring back the starter songs and sample sets?', 'Any starter songs or sample sets you deleted are restored. Your own songs are not touched.', 'Bring them back')) store.restoreStarters();
     }

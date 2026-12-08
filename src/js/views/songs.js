@@ -3,6 +3,7 @@ import { esc, plural, session, local, debounce } from '../util.js';
 import { searchSongs, sortTitle, matchRanges, normalize } from '../search.js';
 import { display } from '../render.js';
 import { webSearch } from './shared.js';
+import { webImportAvailable } from '../relay.js';
 import { mountSong } from './song.js';
 
 const LAST_KEY = 'chordfolio.lastSong';
@@ -120,7 +121,10 @@ export function mountLibrary(el, ctx) {
     }
     if (q) {
       const links = webSearch(q);
-      $web.innerHTML = `<div class="webfind-box"><p><b>Looking for something else?</b> Find “${esc(q)}” chords on the web, copy them, and paste them into <a href="#import">Import</a>.</p>
+      $web.innerHTML = webImportAvailable
+        ? `<div class="webfind-box"><p><b>Looking for something else?</b> Find “${esc(q)}” on the web and add it with one press.</p>
+        <p class="row-btns"><button type="button" class="btn primary" data-act="web">Search the web</button></p></div>`
+        : `<div class="webfind-box"><p><b>Looking for something else?</b> Find “${esc(q)}” chords on the web, copy them, and paste them into <a href="#import">Import</a>.</p>
         <p class="row-btns"><a class="btn" href="${esc(links.google)}" target="_blank" rel="noopener">Search Google ↗</a><a class="btn" href="${esc(links.ug)}" target="_blank" rel="noopener">Ultimate Guitar ↗</a></p></div>`;
     } else {
       $web.innerHTML = '';
@@ -179,6 +183,11 @@ export function mountLibrary(el, ctx) {
     state.tag = b.dataset.tag === state.tag ? '' : b.dataset.tag;
     remember();
     renderList();
+  });
+  $web.addEventListener('click', e => {
+    if (!e.target.closest('[data-act=web]')) return;
+    ctx.webQuery = $q.value.trim();
+    ctx.navigate('import');
   });
   $rows.addEventListener('click', e => {
     if (e.target.closest('[data-act=restore]')) store.restoreStarters();

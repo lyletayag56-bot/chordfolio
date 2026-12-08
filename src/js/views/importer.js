@@ -1,10 +1,10 @@
-// Bringing songs in: find a chord sheet on the web and paste it, or open ChordPro/text files and backups.
-import { esc, plural, debounce, session } from '../util.js';
+// Bringing songs in: find one on the web, paste a chord sheet, or open ChordPro/text files and backups.
+import { esc, plural, debounce } from '../util.js';
 import { analyzeText } from '../importtext.js';
 import { parseKey } from '../music.js';
 import { chartHtml, display, chordMapper } from '../render.js';
 import { toast, confirmDialog } from '../ui.js';
-import { webSearch } from './shared.js';
+import { mountWebFind, mountBrowserButton } from './webfind.js';
 
 const FORMAT_NOTE = {
   chordpro: 'Reads as ChordPro: chords in square brackets.',
@@ -16,25 +16,17 @@ const ACCEPT = '.cho,.chordpro,.chopro,.crd,.pro,.txt,.json,text/plain,applicati
 
 export function mountImport(el, ctx) {
   const { store } = ctx;
-  const kept = session.get('chordfolio.import', {});
   let touched = {};
   let current = null;
 
   el.innerHTML = `<div class="page importer">
     <h1 class="h1">Import songs</h1>
-    <section class="card find">
-      <h2 class="h2">Find a song on the web</h2>
-      <p class="muted">Chordfolio comes with public-domain songs only. For anything else, look it up, copy the chords from the page, and paste them below.</p>
-      <form class="find-row" role="search">
-        <label class="sr" for="find-q">Song to look for</label>
-        <input id="find-q" type="search" placeholder="Song title and artist" autocomplete="off" value="${esc(kept.q || '')}">
-        <a class="btn" data-link="google" target="_blank" rel="noopener" href="#">Search Google ↗</a>
-        <a class="btn" data-link="ug" target="_blank" rel="noopener" href="#">Ultimate Guitar ↗</a>
-      </form>
-    </section>
+    <section class="card find"></section>
+    <section class="card bmk"></section>
 
     <section class="card paste">
       <h2 class="h2">Paste a chord sheet</h2>
+      <p class="muted">Copied from a page, an email or a document.</p>
       <div class="paste-grid">
         <div class="paste-in">
           <label class="sr" for="paste-text">Chord sheet</label>
@@ -68,26 +60,14 @@ export function mountImport(el, ctx) {
     </section>
   </div>`;
 
-  const $q = el.querySelector('#find-q');
   const $text = el.querySelector('#paste-text');
   const $fmt = el.querySelector('.fmt');
   const $pv = el.querySelector('.pv');
   const $results = el.querySelector('.file-results');
   const fields = name => el.querySelector(`.paste [name=${name}]`);
 
-  function links() {
-    const q = $q.value.trim();
-    const l = webSearch(q || 'song');
-    el.querySelector('[data-link=google]').href = l.google;
-    el.querySelector('[data-link=ug]').href = l.ug;
-    session.set('chordfolio.import', { ...session.get('chordfolio.import', {}), q });
-  }
-  $q.addEventListener('input', links);
-  el.querySelector('.find-row').addEventListener('submit', e => {
-    e.preventDefault();
-    el.querySelector('[data-link=google]').click();
-  });
-  links();
+  const webFind = mountWebFind(el.querySelector('.find'), ctx);
+  mountBrowserButton(el.querySelector('.bmk'));
 
   function pastedBackup(text) {
     if (!/^\s*\{/.test(text)) return null;
@@ -248,5 +228,8 @@ export function mountImport(el, ctx) {
     openFiles(e.dataTransfer.files);
   });
 
-  return { destroy() {} };
+  return {
+    update(what) { if (webFind.update) webFind.update(what); },
+    destroy() { webFind.destroy(); },
+  };
 }

@@ -22,7 +22,8 @@ function fit(chords, key) {
   return n;
 }
 
-// opts.capo: the capo the sheet's chords are played with, when the viewer says so rather than the sheet.
+// opts.capo: the capo the sheet's chords are played with, when the viewer or the page says so rather than the sheet.
+// opts.key: the key, when known from outside the text. opts.header false: the text has no title lines to look for.
 export function analyzeText(text, fileName = '', opts = {}) {
   const clean = normalizeText(text).replace(/^\s+|\s+$/g, '');
   let format = detectFormat(clean);
@@ -32,14 +33,16 @@ export function analyzeText(text, fileName = '', opts = {}) {
   if (format === 'chordpro') {
     ({ meta, body: content } = extractMeta(clean));
   } else {
-    const sniffed = sniffHeader(clean);
-    info = sniffed.info;
-    content = sniffed.body;
-    format = detectFormat(content);
+    if (opts.header !== false) {
+      const sniffed = sniffHeader(clean);
+      info = sniffed.info;
+      content = sniffed.body;
+      format = detectFormat(content);
+    }
     if (format === 'chords-over-lyrics') content = chordsOverLyricsToChordPro(content);
   }
   let chords = chordsOf(parseChordPro(content));
-  const stated = parseKey(meta.key || info.key || '');
+  const stated = parseKey(opts.key || meta.key || info.key || '');
   let key = (stated && stated.name) || guessKey(chords);
   const capo = Math.max(0, Math.min(11, Number(opts.capo ?? (meta.capo || info.capo)) || 0));
 

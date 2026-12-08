@@ -15,6 +15,7 @@ export const PREF_DEFAULTS = {
   columns: true,
   expandChorus: true,
   scrollSpeed: 3,
+  relay: '', // address of the viewer's own relay for fetching chord pages (see relay/worker.js)
 };
 
 export const SONG_FIELDS = ['title', 'artist', 'key', 'time', 'tempo', 'capo', 'transpose', 'tags', 'copyright', 'notes', 'content'];

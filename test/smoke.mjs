@@ -9,6 +9,7 @@ import { readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { pageFor, prePage } from './fixtures.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
@@ -18,7 +19,13 @@ if (shots) mkdirSync(shots, { recursive: true });
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer((req, res) => {
-  const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  const asked = new URL(req.url, 'http://x');
+  const path = decodeURIComponent(asked.pathname);
+  if (path === '/relay') { // stands in for the viewer's own relay, answering with the stand-in pages
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'access-control-allow-origin': '*' });
+    res.end(pageFor(asked.searchParams.get('url') || ''));
+    return;
+  }
   const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
   if (!file.startsWith(root) || !existsSync(file)) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
@@ -26,6 +33,10 @@ const server = createServer((req, res) => {
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}/`;
+// another site, with a song on it, for the browser button
+const site = createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(prePage); });
+await new Promise(r => site.listen(0, '127.0.0.1', r));
+const siteBase = `http://localhost:${site.address().port}/`;
 
 const browser = await chromium.launch();
 const problems = [];
@@ -34,6 +45,7 @@ async function open(options = {}, init) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, ...options });
   // fonts come from the web: SMOKE_OFFLINE=1 walks through without them
   if (process.env.SMOKE_OFFLINE) await context.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
+  await context.route(/api\.allorigins\.win/, r => r.abort()); // the walk never reaches for the real web
   if (init) await context.addInitScript(init);
   const page = await context.newPage();
   page.on('console', m => { if (m.type() === 'error' && !/net::ERR_FAILED|ERR_BLOCKED/.test(m.text())) problems.push(`[${step}] console: ${m.text()}`); });
@@ -226,6 +238,103 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await context.close();
 }
 
+// ---- finding songs on the web ------------------------------------------------------------------
+{
+  step = 'relay setting';
+  const { context, page } = await open();
+  await page.goto(base + '#prefs');
+  await page.waitForSelector('input[name=relay]');
+  await page.fill('input[name=relay]', base + 'relay');
+  await page.locator('input[name=relay]').press('Tab');
+  await page.click('[data-act=test-relay]');
+  await page.waitForFunction(() => /Working/.test(document.querySelector('.relay-out').textContent), null, { timeout: 5000 });
+
+  step = 'web search from the song list';
+  await go(page, 'songs');
+  await page.fill('#lib-q', 'red river qqq');
+  await page.waitForTimeout(250);
+  await page.click('.webfind [data-act=web]');
+  await page.waitForSelector('.wr-row');
+  assert.equal(await page.inputValue('#find-q'), 'red river qqq');
+  assert.equal(await page.locator('.wr-row').count(), 4, 'chart versions only');
+  assert.match(await page.locator('.wr-row').first().textContent(), /Red River Valley[\s\S]*version 2[\s\S]*4\.8 \(310\)[\s\S]*key of E/);
+  await shot(page, 'web-results');
+
+  step = 'one-press add';
+  await page.locator('.wr-row').first().locator('[data-add]').click();
+  await page.waitForSelector('.wr-row a[href^="#song-red-river-valley"]');
+  assert.match(await page.locator('#toast').textContent(), /Added “Red River Valley”/);
+  await page.locator('.wr-row a[href^="#song-"]').click();
+  await page.waitForSelector('.song .chart .sec');
+  assert.match(await page.locator('.keychip').textContent(), /Key of E/);
+  assert.equal(await page.locator('.chart b.ch[data-chord]').first().getAttribute('data-chord'), 'D', 'shown as the capo shapes the page had');
+  assert.match(await page.locator('.hint').first().textContent(), /Capo 2/);
+  assert.match(await page.locator('.credit').textContent(), /Imported from tabs\.ultimate-guitar\.com/);
+
+  step = 'preview then add';
+  await go(page, 'import');
+  await page.waitForSelector('.wr-row');
+  assert.equal(await page.locator('.wr-row').count(), 4, 'results are still there after a look at the song');
+  await page.locator('.wr-row').nth(2).locator('.wr-main').click();
+  await page.waitForSelector('#dlg[open] .chart .sec');
+  await shot(page, 'web-preview');
+  await page.click('#dlg button[value=add]');
+  await page.waitForSelector('.wr-row:nth-child(3) a[href^="#song-"]');
+
+  step = 'a link to any chord page';
+  await page.fill('#find-q', 'https://chords.example/oh-susanna');
+  await page.click('[data-act=find]');
+  await page.waitForSelector('#dlg[open] .chart');
+  assert.match(await page.locator('#dlg-title').textContent(), /Oh! Susanna/);
+  await page.click('#dlg button[value=add]');
+  await page.waitForTimeout(200);
+  await page.fill('#find-q', 'chords.example/nochart');
+  await page.click('[data-act=find]');
+  await page.waitForFunction(() => /No chord chart was found/.test(document.querySelector('.find-status').textContent));
+  await go(page, 'songs');
+  await page.fill('#lib-q', 'susanna');
+  await page.waitForTimeout(250);
+  assert.equal(await page.locator('.rows li').count(), 2, 'the imported song sits beside the starter one');
+
+  step = 'relay down';
+  await go(page, 'prefs');
+  await page.fill('input[name=relay]', '');
+  await page.locator('input[name=relay]').press('Tab');
+  await go(page, 'import');
+  await page.fill('#find-q', 'anything');
+  await page.click('[data-act=find]');
+  await page.waitForFunction(() => /shared relay did not answer/.test(document.querySelector('.find-status').textContent), null, { timeout: 8000 });
+  assert.equal(await page.locator('[data-act=find]').isDisabled(), false);
+  problems.splice(0, problems.length, ...problems.filter(p => !/relay down/.test(p)));
+
+  step = 'browser button';
+  const href = await page.locator('.bm').getAttribute('href');
+  assert.match(href, /^javascript:/);
+  const other = await context.newPage();
+  await other.goto(siteBase + 'oh-susanna');
+  const [popup] = await Promise.all([context.waitForEvent('page'), other.evaluate(decodeURIComponent(href.slice('javascript:'.length)))]);
+  await popup.waitForSelector('.song .chart .sec', { timeout: 8000 });
+  assert.match(await popup.locator('.song-t').textContent(), /Oh! Susanna/);
+  assert.match(await popup.locator('.song-a').textContent(), /Stephen Foster/);
+  assert.match(await popup.locator('#toast').textContent(), /Added “Oh! Susanna”/);
+  await shot(popup, 'web-button-added');
+  await go(page, 'import');
+  await shot(page, 'web-import', true);
+  await context.close();
+}
+{
+  step = 'web import on a phone';
+  const { context, page } = await open({ ...devices['iPhone 13'] });
+  await context.addInitScript(relay => { localStorage.setItem('chordfolio.prefs.v1', JSON.stringify({ relay })); }, base + 'relay');
+  await page.goto(base + '#import');
+  await page.fill('#find-q', 'red river valley');
+  await page.click('[data-act=find]');
+  await page.waitForSelector('.wr-row');
+  await shot(page, 'phone-web-results');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'nothing wider than the phone');
+  await context.close();
+}
+
 // ---- dark, 720 px ----------------------------------------------------------------------------
 {
   step = 'dark 720';
@@ -310,6 +419,11 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await page.waitForSelector('.rows li');
   await page.waitForFunction(() => /account/.test(document.getElementById('status').textContent));
   assert.equal(await page.evaluate(() => window.__writes || 0), 0, 'nothing written on load');
+  await go(page, 'import');
+  await page.waitForSelector('#paste-text');
+  assert.equal(await page.locator('.find [data-act=find]').count(), 0, 'no web search inside the artifact');
+  assert.equal(await page.locator('.find a[data-link]').count(), 2, 'links out instead');
+  assert.equal(await page.locator('.bmk').isHidden(), true);
   await go(page, 'song-pd-doxology');
   await page.waitForSelector('.song .chart .sec');
   await page.click('.song [data-act=up]');
@@ -337,6 +451,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 
 await browser.close();
 server.close();
+site.close();
 if (problems.length) {
   console.log(problems.join('\n'));
   process.exitCode = 1;

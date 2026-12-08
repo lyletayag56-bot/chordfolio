@@ -1,5 +1,5 @@
 // Offline copy of Chordfolio. Pages and icons: network first, then the saved copy; fonts: the saved copy first.
-const CACHE = 'chordfolio-f4f556a512';
+const CACHE = 'chordfolio-8f4dfd286b';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));

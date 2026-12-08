@@ -314,6 +314,29 @@ body[data-route=play] .toast { bottom: 96px; }
 }
 .find-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .find-row input { flex: 1 1 260px; width: auto; }
+.find-status { margin: 12px 0 0; min-height: 22px; font-size: 15px; color: var(--muted); }
+.find-status:empty { display: none; }
+.find-status.busy::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--chord); animation: pulse 1.2s ease-in-out infinite; }
+.find-status.bad { color: var(--ink); background: var(--sel); border-radius: 10px; padding: 10px 12px; }
+.find-more { margin: 12px 0 0; }
+.wr { list-style: none; margin: 8px 0 0; padding: 0; max-height: 460px; overflow-y: auto; }
+.wr:empty { display: none; }
+.wr-row { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 2px 0; }
+.wr-main { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; text-align: left; border: 0; background: none; padding: 9px 8px; border-radius: 10px; cursor: pointer; }
+.wr-main:hover { background: var(--soft); }
+.wr-t { font-weight: 700; font-size: 17px; line-height: 1.3; }
+.wr-a { font-size: 14px; color: var(--muted); }
+.wr-a:empty { display: none; }
+.wr-m { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wr-row .btn { flex: none; min-width: 64px; }
+.web-pv { max-height: min(56vh, 520px); overflow-y: auto; border-top: 1px solid var(--line); padding-top: 12px; }
+.bm-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bm { cursor: grab; }
+.bm-how { margin: 10px 0; }
+.bm-how summary { cursor: pointer; font-weight: 700; min-height: 40px; display: flex; align-items: center; }
+.bm-how ol { margin: 6px 0 10px; padding-left: 22px; display: grid; gap: 6px; max-width: 70ch; }
+.relay .fld { max-width: 560px; margin: 14px 0 10px; }
+.relay .row-btns { align-items: center; }
 .paste-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .paste-in { display: flex; flex-direction: column; gap: 12px; }
 .fmt { margin: 0; font-size: 14px; min-height: 20px; }
@@ -440,6 +463,7 @@ body[data-route=play] .toast { bottom: 96px; }
   body { background: #fff; color: #000; }
   .ch, .keychip, .dg-name { color: #000; }
 }
+.wr-m span { white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -1530,6 +1554,7 @@ const PREF_DEFAULTS = {
   columns: true,
   expandChorus: true,
   scrollSpeed: 3,
+  relay: '', // address of the viewer's own relay for fetching chord pages (see relay/worker.js)
 };
 
 const SONG_FIELDS = ['title', 'artist', 'key', 'time', 'tempo', 'capo', 'transpose', 'tags', 'copyright', 'notes', 'content'];
@@ -3747,6 +3772,75 @@ function createAutoscroll(onChange) {
 return { webSearch, INSTRUMENT_LABEL, diagramStrip, instrumentPicker, songText, songChordPro, setText, songMenuFilename, groupSets, setLabel, addToSetMenu, newSetDialog, chordsForDiagrams, createAutoscroll };
 })();
 
+// ---- js/relay.js
+__m["js/relay.js"] = (() => {
+// Fetching a page from another site. A web page may not read other sites directly, so the request goes
+// through a relay: the viewer's own (set in Settings, see relay/worker.js) and, failing that, a public one
+// that is often slow or down. A Claude artifact may not reach other sites at all.
+const { inArtifact } = __m["js/platform.js"];
+
+const webImportAvailable = !inArtifact;
+
+async function get(url, ms, signal) {
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  const timer = setTimeout(stop, ms);
+  if (signal) signal.addEventListener('abort', stop, { once: true });
+  try {
+    return await fetch(url, { signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', stop);
+  }
+}
+
+const relayUrl = (base, url) => base + (base.includes('?') ? '&' : '?') + 'url=' + encodeURIComponent(url);
+function cleanRelay(text) {
+  const t = String(text || '').trim();
+  if (!t) return '';
+  try {
+    const u = new URL(/^https?:\/\//i.test(t) ? t : 'https://' + t);
+    return u.protocol === 'https:' || u.hostname === '127.0.0.1' || u.hostname === 'localhost' ? u.href.replace(/[?&]url=$/, '') : '';
+  } catch { return ''; }
+}
+
+const own = base => async (url, signal) => {
+  const res = await get(relayUrl(base, url), 20000, signal);
+  if (!res.ok) throw { code: res.status === 403 || res.status === 429 ? 'refused' : 'failed', status: res.status };
+  return res.text();
+};
+const PUBLIC = 'https://api.allorigins.win/get?url=';
+const shared = async (url, signal) => {
+  const res = await get(PUBLIC + encodeURIComponent(url), 25000, signal);
+  if (!res.ok) throw { code: 'failed', status: res.status };
+  const j = await res.json(); // a reply cut short does not parse, and counts as a failure
+  const status = j && j.status && j.status.http_code;
+  if (status && status >= 400) throw { code: status === 403 || status === 429 ? 'refused' : 'failed', status };
+  if (!j || typeof j.contents !== 'string' || !j.contents) throw { code: 'failed' };
+  return j.contents;
+};
+
+// The page's HTML. Throws { code: 'offline' | 'stopped' | 'refused' | 'failed', own } when no relay delivers it.
+async function fetchPage(url, { relay = '', signal } = {}) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw { code: 'offline' };
+  const base = cleanRelay(relay);
+  const tries = base ? [own(base), shared] : [shared, shared];
+  let last = { code: 'failed' };
+  for (const attempt of tries) {
+    if (signal && signal.aborted) throw { code: 'stopped' };
+    try {
+      const html = await attempt(url, signal);
+      if (html && html.trim()) return html;
+    } catch (e) {
+      if (signal && signal.aborted) throw { code: 'stopped' };
+      last = e && e.code ? e : { code: 'failed' };
+    }
+  }
+  throw { ...last, own: !!base };
+}
+return { webImportAvailable, relayUrl, cleanRelay, fetchPage };
+})();
+
 // ---- js/views/song.js
 __m["js/views/song.js"] = (() => {
 // One song: its chart with transpose, capo, chord diagrams, auto-scroll and the export menu.
@@ -4003,6 +4097,7 @@ const { esc, plural, session, local, debounce } = __m["js/util.js"];
 const { searchSongs, sortTitle, matchRanges, normalize } = __m["js/search.js"];
 const { display } = __m["js/render.js"];
 const { webSearch } = __m["js/views/shared.js"];
+const { webImportAvailable } = __m["js/relay.js"];
 const { mountSong } = __m["js/views/song.js"];
 
 const LAST_KEY = 'chordfolio.lastSong';
@@ -4120,7 +4215,10 @@ function mountLibrary(el, ctx) {
     }
     if (q) {
       const links = webSearch(q);
-      $web.innerHTML = `<div class="webfind-box"><p><b>Looking for something else?</b> Find “${esc(q)}” chords on the web, copy them, and paste them into <a href="#import">Import</a>.</p>
+      $web.innerHTML = webImportAvailable
+        ? `<div class="webfind-box"><p><b>Looking for something else?</b> Find “${esc(q)}” on the web and add it with one press.</p>
+        <p class="row-btns"><button type="button" class="btn primary" data-act="web">Search the web</button></p></div>`
+        : `<div class="webfind-box"><p><b>Looking for something else?</b> Find “${esc(q)}” chords on the web, copy them, and paste them into <a href="#import">Import</a>.</p>
         <p class="row-btns"><a class="btn" href="${esc(links.google)}" target="_blank" rel="noopener">Search Google ↗</a><a class="btn" href="${esc(links.ug)}" target="_blank" rel="noopener">Ultimate Guitar ↗</a></p></div>`;
     } else {
       $web.innerHTML = '';
@@ -4179,6 +4277,11 @@ function mountLibrary(el, ctx) {
     state.tag = b.dataset.tag === state.tag ? '' : b.dataset.tag;
     remember();
     renderList();
+  });
+  $web.addEventListener('click', e => {
+    if (!e.target.closest('[data-act=web]')) return;
+    ctx.webQuery = $q.value.trim();
+    ctx.navigate('import');
   });
   $rows.addEventListener('click', e => {
     if (e.target.closest('[data-act=restore]')) store.restoreStarters();
@@ -4507,7 +4610,8 @@ function fit(chords, key) {
   return n;
 }
 
-// opts.capo: the capo the sheet's chords are played with, when the viewer says so rather than the sheet.
+// opts.capo: the capo the sheet's chords are played with, when the viewer or the page says so rather than the sheet.
+// opts.key: the key, when known from outside the text. opts.header false: the text has no title lines to look for.
 function analyzeText(text, fileName = '', opts = {}) {
   const clean = normalizeText(text).replace(/^\s+|\s+$/g, '');
   let format = detectFormat(clean);
@@ -4517,14 +4621,16 @@ function analyzeText(text, fileName = '', opts = {}) {
   if (format === 'chordpro') {
     ({ meta, body: content } = extractMeta(clean));
   } else {
-    const sniffed = sniffHeader(clean);
-    info = sniffed.info;
-    content = sniffed.body;
-    format = detectFormat(content);
+    if (opts.header !== false) {
+      const sniffed = sniffHeader(clean);
+      info = sniffed.info;
+      content = sniffed.body;
+      format = detectFormat(content);
+    }
     if (format === 'chords-over-lyrics') content = chordsOverLyricsToChordPro(content);
   }
   let chords = chordsOf(parseChordPro(content));
-  const stated = parseKey(meta.key || info.key || '');
+  const stated = parseKey(opts.key || meta.key || info.key || '');
   let key = (stated && stated.name) || guessKey(chords);
   const capo = Math.max(0, Math.min(11, Number(opts.capo ?? (meta.capo || info.capo)) || 0));
 
@@ -4555,15 +4661,465 @@ function analyzeText(text, fileName = '', opts = {}) {
 return { analyzeText };
 })();
 
+// ---- js/webimport.js
+__m["js/webimport.js"] = (() => {
+// Reading a song out of a chord page from the web: Ultimate Guitar's pages (search results and songs), and
+// any page that sets its chart in a <pre> block. Works on text only, so it runs the same on a fetched page
+// and on what the "Add to Chordfolio" browser button sends from a page the viewer has open.
+const { analyzeText } = __m["js/importtext.js"];
+
+const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', hellip: '…' };
+function decodeEntities(s) {
+  return String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (m, e) => {
+    if (e[0] === '#') {
+      const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '';
+    }
+    return NAMED[e.toLowerCase()] ?? m;
+  });
+}
+
+function htmlToText(html) {
+  return decodeEntities(String(html)
+    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6]|section)>/gi, '\n')
+    .replace(/<[^>]*>/g, ''));
+}
+
+const SEARCH = 'https://www.ultimate-guitar.com/search.php?search_type=title&value=';
+const searchUrl = q => SEARCH + encodeURIComponent(q.trim());
+const hostOf = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+function cleanUrl(text) {
+  let t = String(text || '').trim();
+  if (!t) return '';
+  if (!/^https?:\/\//i.test(t)) t = 'https://' + t;
+  try {
+    const u = new URL(t);
+    return /^https?:$/.test(u.protocol) && u.hostname.includes('.') ? u.href : '';
+  } catch { return ''; }
+}
+
+// The data Ultimate Guitar ships inside its pages.
+function pageData(html) {
+  const m = /class="js-store"[^>]*\sdata-content="([^"]*)"/.exec(html) || /data-content="([^"]*)"[^>]*class="js-store"/.exec(html);
+  if (!m) return null;
+  return storeData(decodeEntities(m[1]));
+}
+function storeData(json) {
+  try {
+    const d = JSON.parse(json);
+    return (d && d.store && d.store.page && d.store.page.data) || null;
+  } catch { return null; }
+}
+
+const KINDS = { Chords: 0, 'Ukulele Chords': 1, Tabs: 2 };
+// The versions of songs a search found that can be read as charts, best-rated first within each song.
+function searchResults(data) {
+  const list = data && Array.isArray(data.results) ? data.results : [];
+  const groups = new Map();
+  for (const r of list) {
+    if (!r || r.marketing_type || !(r.type in KINDS) || !/^https:\/\/tabs\.ultimate-guitar\.com\//.test(r.tab_url || '')) continue;
+    const item = {
+      url: r.tab_url,
+      title: String(r.song_name || 'Untitled'),
+      artist: String(r.artist_name || ''),
+      kind: r.type,
+      version: Number(r.version) || 1,
+      votes: Number(r.votes) || 0,
+      rating: Number(r.rating) || 0,
+      key: String(r.tonality_name || ''),
+    };
+    const k = item.artist + '\n' + item.title;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(item);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    g.sort((a, b) => KINDS[a.kind] - KINDS[b.kind] || b.votes - a.votes);
+    out.push(...g);
+  }
+  return out;
+}
+
+const artistName = a => (/^misc\b/i.test(a || '') ? '' : String(a || ''));
+const credit = url => (hostOf(url) ? `Imported from ${hostOf(url)}` : '');
+
+function ugSong(data, url) {
+  const view = data.tab_view || {};
+  const raw = view.wiki_tab && view.wiki_tab.content;
+  if (!raw) return null;
+  const tab = data.tab || {};
+  const meta = view.meta || {};
+  const text = String(raw).replace(/\r\n?/g, '\n').replace(/\[\/?tab\]/g, '').replace(/\[ch\]([\s\S]*?)\[\/ch\]/g, '$1');
+  const a = analyzeText(text, '', { header: false, capo: Number(meta.capo) || 0, key: meta.tonality || tab.tonality_name || '' });
+  return finish(a, { title: tab.song_name, artist: artistName(tab.artist_name), url: tab.tab_url || url });
+}
+
+function finish(a, { title, artist, url }) {
+  if (!a || !a.content.trim()) return null;
+  return {
+    title: String(title || a.title || 'Untitled song').trim(),
+    artist: String(artist ?? a.artist ?? '').trim(),
+    key: a.key, capo: a.capo, tempo: a.tempo, time: a.time, tags: a.tags,
+    copyright: credit(url), notes: '', content: a.content, chords: a.chords, source: url || '',
+  };
+}
+
+// "Song Chords by Artist | Site", "Artist - Song (Chords)" and the like, without the site's own words.
+function pageTitle(html) {
+  const og = /<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']*)["']/i.exec(html) || /<meta[^>]+content=["']([^"']*)["'][^>]*property=["']og:title["']/i.exec(html);
+  const t = decodeEntities((og && og[1]) || (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [])[1] || '').replace(/\s+/g, ' ').trim();
+  return splitTitle(t);
+}
+function splitTitle(t) {
+  let s = String(t || '').split(/\s[|@•]\s/)[0].replace(/\s*\((chords?|tabs?|ukulele|ver\.? ?\d+)[^)]*\)/gi, '').replace(/\s+(guitar |ukulele )?(chords?|tabs?|lyrics)( and lyrics| & lyrics)?\s*$/i, '').trim();
+  let artist = '';
+  const by = /^(.+?)\s+(?:chords?|tabs?)?\s*by\s+(.+)$/i.exec(s);
+  if (by) { s = by[1].replace(/\s+(chords?|tabs?)$/i, '').trim(); artist = by[2].trim(); }
+  return { title: s, artist };
+}
+
+const chordish = text => (text.match(/(^|\s)[A-G][#b]?(m|maj|min|dim|aug|sus|add)?\d*(\/[A-G][#b]?)?(?=\s|$)/gm) || []).length;
+
+// A song from the parts of a page: { url, html } as fetched, or { url, title, store, pres, selection } as sent
+// by the browser button. Null when no chart is found.
+function extractSong(page) {
+  const url = page.url || '';
+  const data = page.html ? pageData(page.html) : page.store ? storeData(page.store) : null;
+  if (data && data.tab_view) {
+    const s = ugSong(data, url);
+    if (s) return s;
+  }
+  const named = page.html ? pageTitle(page.html) : splitTitle(page.title);
+  if (page.selection && page.selection.trim().length > 40) {
+    const a = analyzeText(page.selection);
+    return finish(a, { title: a.title || named.title, artist: a.artist || named.artist, url });
+  }
+  const pres = page.pres || [...String(page.html || '').matchAll(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi)].map(m => htmlToText(m[1]));
+  const best = pres.map(t => ({ t, n: chordish(t) })).sort((a, b) => b.n - a.n || b.t.length - a.t.length)[0];
+  if (!best || best.n < 3) return null;
+  const a = analyzeText(best.t);
+  if (!a.chords) return null;
+  // a first line taken for a title is only believed when the page's own title agrees or says nothing
+  const title = named.title || a.title;
+  return finish(a, { title, artist: named.artist || a.artist, url });
+}
+return { decodeEntities, htmlToText, searchUrl, hostOf, cleanUrl, pageData, storeData, searchResults, splitTitle, extractSong };
+})();
+
+// ---- js/views/webfind.js
+__m["js/views/webfind.js"] = (() => {
+// Finding songs on the web from inside the app: search Ultimate Guitar or give a link to any chord page, and
+// add the song with one press. Also the "Add to Chordfolio" browser button, which sends the song from a page
+// the viewer has open. Neither can work inside a Claude artifact, which may not reach other sites.
+const { esc, session } = __m["js/util.js"];
+const { fetchPage, webImportAvailable } = __m["js/relay.js"];
+const { searchUrl, pageData, searchResults, extractSong, cleanUrl, hostOf } = __m["js/webimport.js"];
+const { chartHtml, display, chordMapper } = __m["js/render.js"];
+const { toast, dialog, copyOrShow } = __m["js/ui.js"];
+const { webSearch } = __m["js/views/shared.js"];
+
+const KEPT = 'chordfolio.webfind';
+const FIELDS = ['title', 'artist', 'key', 'capo', 'tempo', 'time', 'tags', 'copyright', 'notes', 'content'];
+
+function addWebSong(ctx, song) {
+  const fields = { id: null };
+  for (const f of FIELDS) fields[f] = song[f];
+  return ctx.store.saveSong(fields);
+}
+
+function failText(e, what) {
+  const code = e && e.code;
+  if (code === 'offline') return 'You are offline. Connect to the internet to look for songs.';
+  if (code === 'refused') return `${what} turned the request away. Try again in a while, or open the page yourself and use the browser button below.`;
+  if (e && e.own) return 'Your relay did not deliver the page. Check its address in Settings, or try again.';
+  return 'The shared relay did not answer; it is often busy. Try again, or set up your own relay in Settings for a dependable connection.';
+}
+
+const looksLikeLink = q => /^https?:\/\//i.test(q) || (/^[^\s]+\.[a-z]{2,}(\/\S*)?$/i.test(q) && !/\s/.test(q));
+
+function previewHtml(song) {
+  const d = display({ id: '__web', content: song.content, key: song.key, capo: song.capo });
+  const html = chartHtml({ id: '__web', content: song.content }, { mapChord: chordMapper(d, 'letters'), lyricsOnly: false, numbers: false, expandChorus: false });
+  const facts = [d.key ? `Key of ${d.key}` : '', d.capo ? `capo ${d.capo} (${d.shapeKey} shapes)` : '', hostOf(song.source)].filter(Boolean).map(esc).join(' · ');
+  return `${song.artist ? `<p class="pv-a">${esc(song.artist)}</p>` : ''}<p class="muted small">${facts}</p><div class="chart web-pv" style="--fs:16px">${html}</div>`;
+}
+
+// The search box, its results, and what to do when a song is not found.
+function mountWebFind(card, ctx) {
+  const kept = session.get(KEPT, {});
+  if (!webImportAvailable) {
+    card.innerHTML = `<h2 class="h2">Find a song on the web</h2>
+      <p class="muted">Look the song up, copy the chords from the page, and paste them below. Searching and adding with one press works on the website version of Chordfolio only: this Claude page is not allowed to reach other sites.</p>
+      <form class="find-row" role="search">
+        <label class="sr" for="find-q">Song to look for</label>
+        <input id="find-q" type="search" placeholder="Song title and artist" autocomplete="off" value="${esc(kept.q || '')}">
+        <a class="btn" data-link="google" target="_blank" rel="noopener" href="#">Search Google ↗</a>
+        <a class="btn" data-link="ug" target="_blank" rel="noopener" href="#">Ultimate Guitar ↗</a>
+      </form>`;
+    const $q = card.querySelector('#find-q');
+    const links = () => {
+      const l = webSearch($q.value.trim() || 'song');
+      card.querySelector('[data-link=google]').href = l.google;
+      card.querySelector('[data-link=ug]').href = l.ug;
+      session.set(KEPT, { q: $q.value.trim() });
+    };
+    $q.addEventListener('input', links);
+    card.querySelector('form').addEventListener('submit', e => { e.preventDefault(); card.querySelector('[data-link=google]').click(); });
+    links();
+    return { destroy() {} };
+  }
+
+  let results = Array.isArray(kept.results) ? kept.results : null;
+  let shownFor = kept.shownFor || '';
+  const added = new Map(Object.entries(kept.added || {}));
+  const songs = new Map();
+  let ctl = null;
+
+  card.innerHTML = `<h2 class="h2">Find a song on the web</h2>
+    <p class="muted">Search Ultimate Guitar, or paste the link to a chord page from any site. Press <b>Add</b> and the song is in your library.</p>
+    <form class="find-row" role="search">
+      <label class="sr" for="find-q">Song title and artist, or a link</label>
+      <input id="find-q" type="search" placeholder="Song title and artist, or a link to a chord page" autocomplete="off" enterkeyhint="search" value="${esc(kept.q || '')}">
+      <button class="btn primary" data-act="find">Search</button>
+    </form>
+    <p class="find-status" role="status"></p>
+    <ol class="wr" role="list"></ol>
+    <p class="find-more muted small" hidden></p>`;
+  const $q = card.querySelector('#find-q');
+  const $status = card.querySelector('.find-status');
+  const $list = card.querySelector('.wr');
+  const $more = card.querySelector('.find-more');
+  const relay = () => ctx.store.prefs().relay || '';
+  const remember = () => session.set(KEPT, { q: $q.value.trim(), results, shownFor, added: Object.fromEntries(added) });
+
+  function status(text, kind = '') {
+    $status.className = 'find-status ' + kind;
+    $status.textContent = text;
+  }
+
+  function rowHtml(r, i) {
+    const id = added.get(r.url);
+    const stars = r.votes ? `★ ${r.rating.toFixed(1)} (${r.votes.toLocaleString()})` : '';
+    const facts = [r.kind, r.version > 1 ? `version ${r.version}` : '', stars, r.key ? `key of ${r.key}` : ''].filter(Boolean);
+    const meta = facts.join(' · ');
+    return `<li class="wr-row">
+      <button type="button" class="wr-main" data-preview="${i}" title="Look at this version">
+        <span class="wr-t">${esc(r.title)}</span>
+        <span class="wr-a">${esc(r.artist)}</span>
+        <span class="wr-m">${facts.map(f => `<span>${esc(f)}</span>`).join(' · ')}</span>
+      </button>
+      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}">Open</a>` : `<button type="button" class="btn small primary" data-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
+    </li>`;
+  }
+
+  function renderResults() {
+    $list.innerHTML = (results || []).map(rowHtml).join('');
+    const l = webSearch(shownFor || $q.value.trim() || 'song');
+    $more.hidden = results === null;
+    $more.innerHTML = results === null ? '' : `Not the one? Open <a href="${esc(l.ug)}" target="_blank" rel="noopener">Ultimate Guitar ↗</a> or <a href="${esc(l.google)}" target="_blank" rel="noopener">Google ↗</a>, and add the song from its page with the browser button below.`;
+  }
+
+  async function load(url) {
+    if (songs.has(url)) return songs.get(url);
+    const html = await fetchPage(url, { relay: relay(), signal: ctl && ctl.signal });
+    const song = extractSong({ url, html });
+    if (!song) throw { code: 'nochart' };
+    songs.set(url, song);
+    return song;
+  }
+
+  function begin() {
+    if (ctl) ctl.abort();
+    ctl = new AbortController();
+    return ctl;
+  }
+
+  async function search() {
+    const q = $q.value.trim();
+    if (!q) { $q.focus(); return; }
+    if (looksLikeLink(q)) { openLink(q); return; }
+    const mine = begin();
+    status('Searching Ultimate Guitar…', 'busy');
+    card.querySelector('[data-act=find]').disabled = true;
+    try {
+      const html = await fetchPage(searchUrl(q), { relay: relay(), signal: mine.signal });
+      const data = pageData(html);
+      if (!data) throw { code: 'unreadable' };
+      results = searchResults(data);
+      shownFor = q;
+      status(results.length ? `${results.length} ${results.length === 1 ? 'version' : 'versions'} found for “${q}”.` : `Nothing found for “${q}”. Check the spelling, or try the title alone.`);
+    } catch (e) {
+      if (mine.signal.aborted) return;
+      // results for an earlier search would read as the answer to this one
+      if (q !== shownFor) { results = null; shownFor = ''; }
+      status(e && e.code === 'unreadable' ? 'Ultimate Guitar answered with a page Chordfolio could not read. Try again, or use the browser button below.' : failText(e, 'Ultimate Guitar'), 'bad');
+    } finally {
+      if (ctl === mine) card.querySelector('[data-act=find]').disabled = false;
+    }
+    if (mine.signal.aborted) return;
+    remember();
+    renderResults();
+  }
+
+  async function preview(song, onAdd) {
+    const r = await dialog({
+      title: song.title,
+      body: previewHtml(song),
+      actions: [{ label: 'Add to my songs', value: 'add', kind: 'primary' }, { label: 'Add and edit', value: 'edit' }],
+      cancel: 'Close',
+      wide: true,
+    });
+    if (!r) return;
+    const id = onAdd();
+    if (r.value === 'edit') ctx.navigate('edit-' + id);
+  }
+
+  function add(song, url) {
+    const id = addWebSong(ctx, song);
+    added.set(url, id);
+    remember();
+    renderResults();
+    toast(`Added “${song.title}”`, { action: 'Open', onAction: () => ctx.navigate('song-' + id) });
+    return id;
+  }
+
+  async function openLink(text) {
+    const url = cleanUrl(text);
+    if (!url) { status('That does not look like a link to a page.', 'bad'); return; }
+    const mine = begin();
+    status(`Reading the page at ${hostOf(url)}…`, 'busy');
+    try {
+      const song = await load(url);
+      if (mine.signal.aborted) return;
+      status('');
+      preview(song, () => add(song, url));
+    } catch (e) {
+      if (mine.signal.aborted) return;
+      status(e && e.code === 'nochart' ? `No chord chart was found on that page at ${hostOf(url)}. Open it yourself and use the browser button below, or copy the chart and paste it.` : failText(e, hostOf(url)), 'bad');
+    }
+  }
+
+  async function onRow(i, wantPreview, button) {
+    const r = results && results[i];
+    if (!r) return;
+    const mine = begin();
+    const label = button.textContent;
+    if (!wantPreview) { button.disabled = true; button.textContent = 'Adding…'; }
+    status(`Fetching “${r.title}”…`, 'busy');
+    try {
+      const got = await load(r.url);
+      if (mine.signal.aborted) return;
+      // the search result names the song and artist better than a chart's own first lines
+      const song = { ...got, title: r.title || got.title, artist: /^misc\b/i.test(r.artist) ? got.artist : r.artist || got.artist };
+      status('');
+      if (wantPreview) preview(song, () => add(song, r.url));
+      else add(song, r.url);
+    } catch (e) {
+      if (mine.signal.aborted) return;
+      status(e && e.code === 'nochart' ? 'That version has no chart Chordfolio can read. Try another version.' : failText(e, 'Ultimate Guitar'), 'bad');
+      if (!wantPreview && button.isConnected) { button.disabled = false; button.textContent = label; }
+    }
+  }
+
+  card.querySelector('form').addEventListener('submit', e => { e.preventDefault(); search(); });
+  $list.addEventListener('click', e => {
+    const a = e.target.closest('[data-add]');
+    const p = e.target.closest('[data-preview]');
+    if (a) onRow(Number(a.dataset.add), false, a);
+    else if (p) onRow(Number(p.dataset.preview), true, p);
+  });
+  $q.addEventListener('input', remember);
+  renderResults();
+  if (results && shownFor) status(`${results.length} ${results.length === 1 ? 'version' : 'versions'} found for “${shownFor}”.`);
+
+  const asked = ctx.webQuery;
+  if (asked) {
+    ctx.webQuery = '';
+    $q.value = asked;
+    search();
+  }
+  return {
+    update(what) { if (what === 'songs') renderResults(); },
+    destroy() { if (ctl) ctl.abort(); },
+  };
+}
+
+// --- the browser button ---------------------------------------------------------------------
+
+const appUrl = () => location.origin + location.pathname;
+
+// Runs on the chord page: gathers what holds the chart and hands it to Chordfolio in a new tab.
+function bookmarklet(app = appUrl()) {
+  const code = `(()=>{const A=${JSON.stringify(app)},s=document.querySelector('.js-store'),p={chordfolio:1,url:location.href,title:document.title,store:s?s.getAttribute('data-content'):'',pres:[...document.querySelectorAll('pre')].map(e=>e.innerText).filter(t=>t.length>80).slice(0,8),selection:String(getSelection())},w=window.open(A+'#receive');if(!w){alert('Allow pop-ups on this site so the song can be sent to Chordfolio.');return}const h=e=>{if(e.source===w&&e.data==='chordfolio-ready'){removeEventListener('message',h);w.postMessage(p,new URL(A).origin)}};addEventListener('message',h)})()`;
+  return 'javascript:' + encodeURIComponent(code);
+}
+
+function mountBrowserButton(card) {
+  if (!webImportAvailable) { card.hidden = true; return; }
+  const href = bookmarklet();
+  card.innerHTML = `<h2 class="h2">One-press button for your browser</h2>
+    <p>For songs the search above cannot fetch, and for any other chord site. Set it up once; after that, open a song's page anywhere and press the button: the song lands in your library, with no copying.</p>
+    <p class="bm-row"><a class="btn primary bm" href="${esc(href)}" title="Drag me to your bookmarks bar">Add to Chordfolio</a> <span class="muted">← drag this to your bookmarks bar</span></p>
+    <details class="bm-how">
+      <summary>On a phone or tablet</summary>
+      <ol>
+        <li>Press <b>Copy the button's code</b> below.</li>
+        <li>Bookmark this page, then edit the bookmark: name it <b>Add to Chordfolio</b> and replace its address with the code you copied.</li>
+        <li>On a song's page, open your bookmarks and choose <b>Add to Chordfolio</b>. In Chrome on Android, type its name in the address bar and pick the bookmark.</li>
+      </ol>
+      <p><button type="button" class="btn" data-act="copy-bm">Copy the button's code</button></p>
+    </details>
+    <p class="muted small">If a page sets its chart in an unusual way, select the chart's text first, then press the button. Your browser may ask to allow a pop-up the first time.</p>`;
+  card.querySelector('.bm').addEventListener('click', e => {
+    e.preventDefault();
+    toast('Drag this button to your bookmarks bar, then press it on a song page.');
+  });
+  card.querySelector('[data-act=copy-bm]').addEventListener('click', () => copyOrShow(href, 'Code'));
+}
+
+// A tab opened by the browser button asks the page that opened it for the song.
+function receiveSentSong(ctx, onDone) {
+  const from = window.opener;
+  if (!webImportAvailable || !from) { onDone(null, 'none'); return () => {}; }
+  let done = false;
+  const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const finish = (song, why) => { done = true; clearInterval(ping); clearTimeout(giveUp); window.removeEventListener('message', onMessage); onDone(song, why); };
+  const onMessage = e => {
+    if (done || e.source !== from || !e.data || e.data.chordfolio !== 1) return;
+    const p = e.data;
+    let song = null;
+    try {
+      song = extractSong({
+        url: cleanUrl(text(p.url, 2000)),
+        title: text(p.title, 300),
+        store: text(p.store, 4e6),
+        pres: Array.isArray(p.pres) ? p.pres.slice(0, 8).map(t => text(t, 2e5)).filter(Boolean) : [],
+        selection: text(p.selection, 2e5),
+      });
+    } catch { song = null; }
+    finish(song, song ? '' : 'nochart');
+  };
+  window.addEventListener('message', onMessage);
+  const say = () => { try { from.postMessage('chordfolio-ready', '*'); } catch { /* the other page has gone */ } };
+  const ping = setInterval(say, 250);
+  const giveUp = setTimeout(() => finish(null, 'timeout'), 15000);
+  say();
+  return () => { if (!done) { done = true; clearInterval(ping); clearTimeout(giveUp); window.removeEventListener('message', onMessage); } };
+}
+return { addWebSong, mountWebFind, bookmarklet, mountBrowserButton, receiveSentSong };
+})();
+
 // ---- js/views/importer.js
 __m["js/views/importer.js"] = (() => {
-// Bringing songs in: find a chord sheet on the web and paste it, or open ChordPro/text files and backups.
-const { esc, plural, debounce, session } = __m["js/util.js"];
+// Bringing songs in: find one on the web, paste a chord sheet, or open ChordPro/text files and backups.
+const { esc, plural, debounce } = __m["js/util.js"];
 const { analyzeText } = __m["js/importtext.js"];
 const { parseKey } = __m["js/music.js"];
 const { chartHtml, display, chordMapper } = __m["js/render.js"];
 const { toast, confirmDialog } = __m["js/ui.js"];
-const { webSearch } = __m["js/views/shared.js"];
+const { mountWebFind, mountBrowserButton } = __m["js/views/webfind.js"];
 
 const FORMAT_NOTE = {
   chordpro: 'Reads as ChordPro: chords in square brackets.',
@@ -4575,25 +5131,17 @@ const ACCEPT = '.cho,.chordpro,.chopro,.crd,.pro,.txt,.json,text/plain,applicati
 
 function mountImport(el, ctx) {
   const { store } = ctx;
-  const kept = session.get('chordfolio.import', {});
   let touched = {};
   let current = null;
 
   el.innerHTML = `<div class="page importer">
     <h1 class="h1">Import songs</h1>
-    <section class="card find">
-      <h2 class="h2">Find a song on the web</h2>
-      <p class="muted">Chordfolio comes with public-domain songs only. For anything else, look it up, copy the chords from the page, and paste them below.</p>
-      <form class="find-row" role="search">
-        <label class="sr" for="find-q">Song to look for</label>
-        <input id="find-q" type="search" placeholder="Song title and artist" autocomplete="off" value="${esc(kept.q || '')}">
-        <a class="btn" data-link="google" target="_blank" rel="noopener" href="#">Search Google ↗</a>
-        <a class="btn" data-link="ug" target="_blank" rel="noopener" href="#">Ultimate Guitar ↗</a>
-      </form>
-    </section>
+    <section class="card find"></section>
+    <section class="card bmk"></section>
 
     <section class="card paste">
       <h2 class="h2">Paste a chord sheet</h2>
+      <p class="muted">Copied from a page, an email or a document.</p>
       <div class="paste-grid">
         <div class="paste-in">
           <label class="sr" for="paste-text">Chord sheet</label>
@@ -4627,26 +5175,14 @@ function mountImport(el, ctx) {
     </section>
   </div>`;
 
-  const $q = el.querySelector('#find-q');
   const $text = el.querySelector('#paste-text');
   const $fmt = el.querySelector('.fmt');
   const $pv = el.querySelector('.pv');
   const $results = el.querySelector('.file-results');
   const fields = name => el.querySelector(`.paste [name=${name}]`);
 
-  function links() {
-    const q = $q.value.trim();
-    const l = webSearch(q || 'song');
-    el.querySelector('[data-link=google]').href = l.google;
-    el.querySelector('[data-link=ug]').href = l.ug;
-    session.set('chordfolio.import', { ...session.get('chordfolio.import', {}), q });
-  }
-  $q.addEventListener('input', links);
-  el.querySelector('.find-row').addEventListener('submit', e => {
-    e.preventDefault();
-    el.querySelector('[data-link=google]').click();
-  });
-  links();
+  const webFind = mountWebFind(el.querySelector('.find'), ctx);
+  mountBrowserButton(el.querySelector('.bmk'));
 
   function pastedBackup(text) {
     if (!/^\s*\{/.test(text)) return null;
@@ -4807,7 +5343,10 @@ function mountImport(el, ctx) {
     openFiles(e.dataTransfer.files);
   });
 
-  return { destroy() {} };
+  return {
+    update(what) { if (webFind.update) webFind.update(what); },
+    destroy() { webFind.destroy(); },
+  };
 }
 return { mountImport };
 })();
@@ -5404,6 +5943,8 @@ const { saveFile, canSaveFiles, inArtifact } = __m["js/platform.js"];
 const { toast, copyOrShow, confirmDialog } = __m["js/ui.js"];
 const { INSTRUMENT_LABEL } = __m["js/views/shared.js"];
 const { BUILTIN_SONGS } = __m["js/library.js"];
+const { webImportAvailable, cleanRelay, fetchPage } = __m["js/relay.js"];
+const { searchUrl, pageData } = __m["js/webimport.js"];
 
 function mountPrefs(el, ctx) {
   const { store } = ctx;
@@ -5444,9 +5985,24 @@ function mountPrefs(el, ctx) {
           ${hidden ? `<button type="button" class="btn" data-act="restore">Bring back ${plural(hidden, 'hidden starter')}</button>` : ''}
         </p>
       </section>
+      ${webImportAvailable ? `<section class="card relay">
+        <h2 class="h2">Finding songs on the web</h2>
+        <p>Import can search Ultimate Guitar and read chord pages for you. A web page may not read other sites itself, so the request goes through a relay. Without one of your own, Chordfolio uses a shared public relay that is often slow or down.</p>
+        <label class="fld"><span>Relay address <small>leave empty to use the shared one</small></span><input name="relay" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-relay.your-name.workers.dev" value="${esc(p.relay || '')}"></label>
+        <p class="row-btns"><button type="button" class="btn" data-act="test-relay">Test it</button><span class="relay-out muted" role="status"></span></p>
+        <details class="bm-how">
+          <summary>Set up your own relay (free, about five minutes)</summary>
+          <ol>
+            <li>Make a free account at <b>cloudflare.com</b>. Open <b>Workers &amp; Pages</b>, create a Worker, and deploy it as it is.</li>
+            <li>Press <b>Edit code</b>, replace everything there with the relay code, and deploy. <button type="button" class="link" data-act="copy-relay">Copy the relay code</button></li>
+            <li>Copy the Worker's address (it ends in <code>.workers.dev</code>) into the box above.</li>
+          </ol>
+          <p class="muted small">The relay fetches one page for each search and each song you add, and answers only this site. Sites can still refuse it; the browser button on the Import page always works.</p>
+        </details>
+      </section>` : ''}
       <section class="card about">
         <h2 class="h2">About the starter songs</h2>
-        <p>The ${plural(BUILTIN_SONGS.length, 'song')} Chordfolio starts with are hymns, carols and folk songs whose words and music are in the public domain. Chordfolio does not copy lyrics from other sites. To add any other song, use <a href="#import">Import</a>: search the web for its chords, copy them, and paste them in. Chords written above the words are converted into a chart you can transpose.</p>
+        <p>The ${plural(BUILTIN_SONGS.length, 'song')} Chordfolio starts with are hymns, carols and folk songs whose words and music are in the public domain. Nothing else ships with Chordfolio. To add any other song, use <a href="#import">Import</a>${webImportAvailable ? ': search for it and press Add, or paste a chord sheet' : ': look it up on the web, copy its chords, and paste them in'}. Songs you bring in from other sites are for your own playing; their words and music belong to their writers.</p>
         <p class="muted">Keyboard: <kbd>/</kbd> searches songs. In a set, <kbd>←</kbd> <kbd>→</kbd> change song, and <kbd>Page Down</kbd> scrolls, then moves on at the end of a song, so page-turner pedals work.</p>
       </section>
     </div>`;
@@ -5465,6 +6021,12 @@ function mountPrefs(el, ctx) {
     if (t.type === 'radio') store.setPrefs({ [t.name]: t.value });
     else if (t.type === 'checkbox') store.setPrefs({ [t.name]: t.checked });
     else if (t.type === 'range') store.setPrefs({ [t.name]: Number(t.value) });
+    else if (t.name === 'relay') {
+      const clean = cleanRelay(t.value);
+      if (t.value.trim() && !clean) { toast('That is not a web address. It should start with https://'); return; }
+      store.setPrefs({ relay: clean });
+      t.value = clean;
+    }
   };
   const onClick = async e => {
     const b = e.target.closest('[data-act]');
@@ -5479,6 +6041,25 @@ function mountPrefs(el, ctx) {
       }
     } else if (b.dataset.act === 'copy-backup') {
       copyOrShow(json(), 'Backup');
+    } else if (b.dataset.act === 'test-relay') {
+      const out = el.querySelector('.relay-out');
+      const input = el.querySelector('[name=relay]');
+      const relay = cleanRelay(input.value);
+      out.textContent = 'Testing…';
+      b.disabled = true;
+      try {
+        const html = await fetchPage(searchUrl('amazing grace'), { relay });
+        out.textContent = pageData(html) ? `Working: Ultimate Guitar answered through ${relay ? 'your relay' : 'the shared relay'}.` : 'The relay answered, but not with a page Chordfolio can read.';
+      } catch (err) {
+        out.textContent = err && err.code === 'offline' ? 'You are offline.' : err && err.code === 'refused' ? 'The relay works, but Ultimate Guitar turned it away.' : relay ? 'No answer from your relay. Check the address, and that the relay code names this site.' : 'No answer from the shared relay just now.';
+      }
+      if (b.isConnected) b.disabled = false;
+    } else if (b.dataset.act === 'copy-relay') {
+      try {
+        const res = await fetch('relay/worker.js');
+        if (!res.ok) throw new Error('missing');
+        copyOrShow(await res.text(), 'Relay code');
+      } catch { toast('The relay code could not be loaded. It is the file relay/worker.js beside this page.'); }
     } else if (b.dataset.act === 'restore') {
       if (await confirmDialog('Bring back the starter songs and sample sets?', 'Any starter songs or sample sets you deleted are restored. Your own songs are not touched.', 'Bring them back')) store.restoreStarters();
     }
@@ -5516,6 +6097,8 @@ const { mountImport } = __m["js/views/importer.js"];
 const { mountSets, mountSet } = __m["js/views/sets.js"];
 const { mountPlay } = __m["js/views/play.js"];
 const { mountPrefs } = __m["js/views/prefs.js"];
+const { receiveSentSong, addWebSong } = __m["js/views/webfind.js"];
+const { toast } = __m["js/ui.js"];
 
 const store = createStore();
 const $view = document.getElementById('view');
@@ -5533,6 +6116,7 @@ const ctx = {
     if (location.hash.slice(1) === hash) route(parse(hash), true);
     else location.hash = hash;
   },
+  webQuery: '',
   setDraft(song) { draft = song; },
   takeDraft() { const d = draft; draft = null; return d; },
 };
@@ -5542,11 +6126,11 @@ function parse(hash) {
   try { h = decodeURIComponent(hash); } catch { /* keep as is */ }
   const m = /^(song|edit|set|play)-([a-z0-9][a-z0-9-]*)$/.exec(h);
   if (m) return { name: m[1], id: m[2] };
-  if (['new', 'import', 'sets', 'prefs', 'songs'].includes(h)) return { name: h };
+  if (['new', 'import', 'sets', 'prefs', 'songs', 'receive'].includes(h)) return { name: h };
   return { name: 'songs' };
 }
 
-const TAB = { songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', sets: 'sets', set: 'sets', play: 'sets', prefs: 'prefs' };
+const TAB = { receive: 'import', songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', sets: 'sets', set: 'sets', play: 'sets', prefs: 'prefs' };
 const TITLE = { songs: 'Songs', import: 'Import', sets: 'Sets', prefs: 'Settings', new: 'New song' };
 
 let current = { name: null, id: null, view: null, hash: '' };
@@ -5562,8 +6146,26 @@ function mountFor(r) {
     case 'set': return mountSet($view, ctx, r.id);
     case 'play': return mountPlay($view, ctx, r.id);
     case 'prefs': return mountPrefs($view, ctx);
+    case 'receive': return mountReceive();
     default: return mountLibrary($view, ctx);
   }
+}
+
+// The tab the "Add to Chordfolio" browser button opens: takes the song from the page it was pressed on.
+function mountReceive() {
+  $view.innerHTML = '<div class="page"><div class="empty"><h2>Fetching the song…</h2><p>Taking it from the page you were on.</p></div></div>';
+  const stop = receiveSentSong(ctx, (song, why) => {
+    if (song) {
+      const id = addWebSong(ctx, song);
+      ctx.navigate('song-' + id);
+      toast(`Added “${song.title}”`, { action: 'Undo', onAction: () => { store.deleteSong(id); ctx.navigate('import'); } });
+    } else {
+      ctx.navigate('import');
+      if (why === 'nochart') toast('No chord chart was found on that page. Select the chart’s text there, then press the button again.', { ms: 9000 });
+      else if (why === 'timeout') toast('The song did not arrive. Go back to its page and press the button again.', { ms: 9000 });
+    }
+  });
+  return { destroy: stop };
 }
 
 function route(r, force = false) {
