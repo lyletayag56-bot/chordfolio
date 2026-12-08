@@ -3,7 +3,7 @@
 A songbook for musicians that runs in the browser: chord charts you can search, transpose and play from, and
 set lists for services, rehearsals and gigs.
 
-**Open it: https://lyletayag56-bot.github.io/shardfall-arena/songbook/** (once this folder is on `main`)
+**Open it: https://lyletayag56-bot.github.io/chordfolio/**
 
 ## What it does
 
@@ -64,10 +64,6 @@ relay away at any time; the browser button and pasting keep working when it does
 ## Working on it
 
 Needs Node 18 or later; nothing to install.
-
-```bash
-cd songbook
-```
 
 ```bash
 node build.mjs
