@@ -39,8 +39,8 @@ page for each search and each song added.
 - **Your own relay (dependable).** `relay/worker.js` runs as a free Cloudflare Worker and answers only this
   site. Setting it up takes about five minutes and the steps are in Settings, under "Finding songs on the web".
   Paste the Worker's address there and press **Test**.
-- **The shared relay (no setup).** Without an address, a public relay (allorigins.win) is tried. It is often busy
-  or down, so searches can fail until you try again.
+- **Shared relays (no setup).** Without an address, two public relays are tried in turn (allorigins.hexlet.app,
+  then allorigins.win). They are run by other people and can be slow or down at times.
 - **The browser button.** Works with no relay at all, on any site that shows its chart as plain text.
 
 None of this works inside a Claude artifact, which is not allowed to reach other sites: there the Import screen

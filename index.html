@@ -3775,8 +3775,8 @@ return { webSearch, INSTRUMENT_LABEL, diagramStrip, instrumentPicker, songText, 
 // ---- js/relay.js
 __m["js/relay.js"] = (() => {
 // Fetching a page from another site. A web page may not read other sites directly, so the request goes
-// through a relay: the viewer's own (set in Settings, see relay/worker.js) and, failing that, a public one
-// that is often slow or down. A Claude artifact may not reach other sites at all.
+// through a relay: the viewer's own (set in Settings, see relay/worker.js) and, failing that, public ones
+// that can be slow or down. A Claude artifact may not reach other sites at all.
 const { inArtifact } = __m["js/platform.js"];
 
 const webImportAvailable = !inArtifact;
@@ -3809,22 +3809,23 @@ const own = base => async (url, signal) => {
   if (!res.ok) throw { code: res.status === 403 || res.status === 429 ? 'refused' : 'failed', status: res.status };
   return res.text();
 };
-const PUBLIC = 'https://api.allorigins.win/get?url=';
-const shared = async (url, signal) => {
-  const res = await get(PUBLIC + encodeURIComponent(url), 25000, signal);
-  if (!res.ok) throw { code: 'failed', status: res.status };
-  const j = await res.json(); // a reply cut short does not parse, and counts as a failure
-  const status = j && j.status && j.status.http_code;
-  if (status && status >= 400) throw { code: status === 403 || status === 429 ? 'refused' : 'failed', status };
-  if (!j || typeof j.contents !== 'string' || !j.contents) throw { code: 'failed' };
-  return j.contents;
+// Public relays, best first. Each hands back the page as it is.
+const SHARED = ['https://allorigins.hexlet.app/raw?url=', 'https://api.allorigins.win/raw?url='];
+const shared = (base, ms) => async (url, signal) => {
+  const res = await get(base + encodeURIComponent(url), ms, signal);
+  if (!res.ok) throw { code: res.status === 403 || res.status === 429 ? 'refused' : 'failed', status: res.status };
+  const html = await res.text();
+  if (/<html[\s>]/i.test(html) && !/<\/html\s*>/i.test(html)) throw { code: 'failed' }; // the page was cut short
+  return html;
 };
 
 // The page's HTML. Throws { code: 'offline' | 'stopped' | 'refused' | 'failed', own } when no relay delivers it.
 async function fetchPage(url, { relay = '', signal } = {}) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) throw { code: 'offline' };
   const base = cleanRelay(relay);
-  const tries = base ? [own(base), shared] : [shared, shared];
+  const tries = base
+    ? [own(base), shared(SHARED[0], 12000), shared(SHARED[1], 20000)]
+    : [shared(SHARED[0], 12000), shared(SHARED[1], 20000), shared(SHARED[0], 12000)];
   let last = { code: 'failed' };
   for (const attempt of tries) {
     if (signal && signal.aborted) throw { code: 'stopped' };
@@ -4834,7 +4835,7 @@ function failText(e, what) {
   if (code === 'offline') return 'You are offline. Connect to the internet to look for songs.';
   if (code === 'refused') return `${what} turned the request away. Try again in a while, or open the page yourself and use the browser button below.`;
   if (e && e.own) return 'Your relay did not deliver the page. Check its address in Settings, or try again.';
-  return 'The shared relay did not answer; it is often busy. Try again, or set up your own relay in Settings for a dependable connection.';
+  return 'The shared relays did not answer just now. Try again in a moment, or set up your own relay in Settings for a dependable connection.';
 }
 
 const looksLikeLink = q => /^https?:\/\//i.test(q) || (/^[^\s]+\.[a-z]{2,}(\/\S*)?$/i.test(q) && !/\s/.test(q));
@@ -5987,7 +5988,7 @@ function mountPrefs(el, ctx) {
       </section>
       ${webImportAvailable ? `<section class="card relay">
         <h2 class="h2">Finding songs on the web</h2>
-        <p>Import can search Ultimate Guitar and read chord pages for you. A web page may not read other sites itself, so the request goes through a relay. Without one of your own, Chordfolio uses a shared public relay that is often slow or down.</p>
+        <p>Import can search Ultimate Guitar and read chord pages for you. A web page may not read other sites itself, so the request goes through a relay. Without one of your own, Chordfolio uses shared public relays, which work with no setup but can be slow or down at times.</p>
         <label class="fld"><span>Relay address <small>leave empty to use the shared one</small></span><input name="relay" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-relay.your-name.workers.dev" value="${esc(p.relay || '')}"></label>
         <p class="row-btns"><button type="button" class="btn" data-act="test-relay">Test it</button><span class="relay-out muted" role="status"></span></p>
         <details class="bm-how">

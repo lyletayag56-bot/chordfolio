@@ -48,7 +48,7 @@ export function mountPrefs(el, ctx) {
       </section>
       ${webImportAvailable ? `<section class="card relay">
         <h2 class="h2">Finding songs on the web</h2>
-        <p>Import can search Ultimate Guitar and read chord pages for you. A web page may not read other sites itself, so the request goes through a relay. Without one of your own, Chordfolio uses a shared public relay that is often slow or down.</p>
+        <p>Import can search Ultimate Guitar and read chord pages for you. A web page may not read other sites itself, so the request goes through a relay. Without one of your own, Chordfolio uses shared public relays, which work with no setup but can be slow or down at times.</p>
         <label class="fld"><span>Relay address <small>leave empty to use the shared one</small></span><input name="relay" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-relay.your-name.workers.dev" value="${esc(p.relay || '')}"></label>
         <p class="row-btns"><button type="button" class="btn" data-act="test-relay">Test it</button><span class="relay-out muted" role="status"></span></p>
         <details class="bm-how">

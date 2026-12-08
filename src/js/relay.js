@@ -1,6 +1,6 @@
 // Fetching a page from another site. A web page may not read other sites directly, so the request goes
-// through a relay: the viewer's own (set in Settings, see relay/worker.js) and, failing that, a public one
-// that is often slow or down. A Claude artifact may not reach other sites at all.
+// through a relay: the viewer's own (set in Settings, see relay/worker.js) and, failing that, public ones
+// that can be slow or down. A Claude artifact may not reach other sites at all.
 import { inArtifact } from './platform.js';
 
 export const webImportAvailable = !inArtifact;
@@ -33,22 +33,23 @@ const own = base => async (url, signal) => {
   if (!res.ok) throw { code: res.status === 403 || res.status === 429 ? 'refused' : 'failed', status: res.status };
   return res.text();
 };
-const PUBLIC = 'https://api.allorigins.win/get?url=';
-const shared = async (url, signal) => {
-  const res = await get(PUBLIC + encodeURIComponent(url), 25000, signal);
-  if (!res.ok) throw { code: 'failed', status: res.status };
-  const j = await res.json(); // a reply cut short does not parse, and counts as a failure
-  const status = j && j.status && j.status.http_code;
-  if (status && status >= 400) throw { code: status === 403 || status === 429 ? 'refused' : 'failed', status };
-  if (!j || typeof j.contents !== 'string' || !j.contents) throw { code: 'failed' };
-  return j.contents;
+// Public relays, best first. Each hands back the page as it is.
+const SHARED = ['https://allorigins.hexlet.app/raw?url=', 'https://api.allorigins.win/raw?url='];
+const shared = (base, ms) => async (url, signal) => {
+  const res = await get(base + encodeURIComponent(url), ms, signal);
+  if (!res.ok) throw { code: res.status === 403 || res.status === 429 ? 'refused' : 'failed', status: res.status };
+  const html = await res.text();
+  if (/<html[\s>]/i.test(html) && !/<\/html\s*>/i.test(html)) throw { code: 'failed' }; // the page was cut short
+  return html;
 };
 
 // The page's HTML. Throws { code: 'offline' | 'stopped' | 'refused' | 'failed', own } when no relay delivers it.
 export async function fetchPage(url, { relay = '', signal } = {}) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) throw { code: 'offline' };
   const base = cleanRelay(relay);
-  const tries = base ? [own(base), shared] : [shared, shared];
+  const tries = base
+    ? [own(base), shared(SHARED[0], 12000), shared(SHARED[1], 20000)]
+    : [shared(SHARED[0], 12000), shared(SHARED[1], 20000), shared(SHARED[0], 12000)];
   let last = { code: 'failed' };
   for (const attempt of tries) {
     if (signal && signal.aborted) throw { code: 'stopped' };

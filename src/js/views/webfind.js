@@ -22,7 +22,7 @@ function failText(e, what) {
   if (code === 'offline') return 'You are offline. Connect to the internet to look for songs.';
   if (code === 'refused') return `${what} turned the request away. Try again in a while, or open the page yourself and use the browser button below.`;
   if (e && e.own) return 'Your relay did not deliver the page. Check its address in Settings, or try again.';
-  return 'The shared relay did not answer; it is often busy. Try again, or set up your own relay in Settings for a dependable connection.';
+  return 'The shared relays did not answer just now. Try again in a moment, or set up your own relay in Settings for a dependable connection.';
 }
 
 const looksLikeLink = q => /^https?:\/\//i.test(q) || (/^[^\s]+\.[a-z]{2,}(\/\S*)?$/i.test(q) && !/\s/.test(q));

@@ -45,7 +45,7 @@ async function open(options = {}, init) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, ...options });
   // fonts come from the web: SMOKE_OFFLINE=1 walks through without them
   if (process.env.SMOKE_OFFLINE) await context.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
-  await context.route(/api\.allorigins\.win/, r => r.abort()); // the walk never reaches for the real web
+  await context.route(/allorigins\./, r => r.abort()); // the walk never reaches for the real web
   if (init) await context.addInitScript(init);
   const page = await context.newPage();
   page.on('console', m => { if (m.type() === 'error' && !/net::ERR_FAILED|ERR_BLOCKED/.test(m.text())) problems.push(`[${step}] console: ${m.text()}`); });
@@ -303,7 +303,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await go(page, 'import');
   await page.fill('#find-q', 'anything');
   await page.click('[data-act=find]');
-  await page.waitForFunction(() => /shared relay did not answer/.test(document.querySelector('.find-status').textContent), null, { timeout: 8000 });
+  await page.waitForFunction(() => /shared relays did not answer/.test(document.querySelector('.find-status').textContent), null, { timeout: 8000 });
   assert.equal(await page.locator('[data-act=find]').isDisabled(), false);
   problems.splice(0, problems.length, ...problems.filter(p => !/relay down/.test(p)));
 
