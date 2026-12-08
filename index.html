@@ -464,6 +464,12 @@ body[data-route=play] .toast { bottom: 96px; }
   .ch, .keychip, .dg-name { color: #000; }
 }
 .wr-m span { white-space: nowrap; }
+.share .fld { max-width: 420px; margin: 10px 0; }
+.share .optset { margin-top: 6px; }
+.share .row-btns { align-items: center; margin-top: 6px; }
+.share-out.bad { color: var(--chord); font-weight: 700; }
+.share-name { font-size: 20px; margin-bottom: 2px; }
+.share-state { margin-top: 0; }
 </style>
 </head>
 <body>
@@ -1535,16 +1541,642 @@ function registerServiceWorker() {
 return { inArtifact, use, prepareDownloads, canSaveFiles, downloadsResolved, chordproExt, canPrint, saveFile, copyText, keepAwake, toggleFullscreen, fullscreenSupported, registerServiceWorker };
 })();
 
+// ---- js/schnorr.js
+__m["js/schnorr.js"] = (() => {
+// Schnorr signatures on the secp256k1 curve, as BIP-340 sets them out. The public stores that hold a shared
+// library accept a change only when it carries one of these, made with a key that comes from the library's
+// password, so nobody without the password can write to it. Numbers are BigInts; hashing is the browser's.
+
+const P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const GX = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n;
+const GY = 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
+
+const mod = (a, m = P) => { const r = a % m; return r >= 0n ? r : r + m; };
+
+function pow(base, exp, m = P) {
+  let r = 1n;
+  let b = mod(base, m);
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) r = (r * b) % m;
+    b = (b * b) % m;
+    e >>= 1n;
+  }
+  return r;
+}
+const inv = (a, m = P) => pow(a, m - 2n, m);
+
+// Points are kept as [X, Y, Z] with x = X/Z², y = Y/Z³, which avoids a division at every step.
+const ZERO = [0n, 1n, 0n];
+const G = [GX, GY, 1n];
+
+function double([X, Y, Z]) {
+  if (!Y || !Z) return ZERO;
+  const YY = (Y * Y) % P;
+  const S = (4n * X * YY) % P;
+  const M = (3n * X * X) % P;
+  const X3 = mod(M * M - 2n * S);
+  return [X3, mod(M * (S - X3) - 8n * YY * YY), (2n * Y * Z) % P];
+}
+
+function add(a, b) {
+  if (!a[2]) return b;
+  if (!b[2]) return a;
+  const [X1, Y1, Z1] = a;
+  const [X2, Y2, Z2] = b;
+  const Z1Z1 = (Z1 * Z1) % P;
+  const Z2Z2 = (Z2 * Z2) % P;
+  const U1 = (X1 * Z2Z2) % P;
+  const U2 = (X2 * Z1Z1) % P;
+  const S1 = (Y1 * Z2 * Z2Z2) % P;
+  const S2 = (Y2 * Z1 * Z1Z1) % P;
+  if (U1 === U2) return S1 === S2 ? double(a) : ZERO;
+  const H = mod(U2 - U1);
+  const R = mod(S2 - S1);
+  const HH = (H * H) % P;
+  const HHH = (H * HH) % P;
+  const V = (U1 * HH) % P;
+  const X3 = mod(R * R - HHH - 2n * V);
+  return [X3, mod(R * (V - X3) - S1 * HHH), (H * Z1 * Z2) % P];
+}
+
+function mul(point, k) {
+  let r = ZERO;
+  let p = point;
+  let e = mod(k, N);
+  while (e > 0n) {
+    if (e & 1n) r = add(r, p);
+    p = double(p);
+    e >>= 1n;
+  }
+  return r;
+}
+
+function affine([X, Y, Z]) {
+  if (!Z) return null;
+  const zi = inv(Z);
+  const zi2 = (zi * zi) % P;
+  return [(X * zi2) % P, (Y * zi2 * zi) % P];
+}
+
+// The point with this x and an even y, or null when x is not on the curve.
+function liftX(x) {
+  if (x <= 0n || x >= P) return null;
+  const c = mod(x * x * x + 7n);
+  const y = pow(c, (P + 1n) / 4n);
+  if ((y * y) % P !== c) return null;
+  return [x, y & 1n ? P - y : y, 1n];
+}
+
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+function unhex(text) {
+  const s = String(text);
+  const out = new Uint8Array(s.length >> 1);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+  return out;
+}
+const toBig = bytes => BigInt('0x' + (hex(bytes) || '0'));
+const to32 = n => unhex(n.toString(16).padStart(64, '0'));
+
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+
+async function sha256(bytes) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+}
+
+const tags = new Map();
+async function tagged(tag, ...parts) {
+  if (!tags.has(tag)) tags.set(tag, await sha256(new TextEncoder().encode(tag)));
+  const t = tags.get(tag);
+  return sha256(concat(t, t, ...parts));
+}
+
+// A secret key from 32 bytes of key material: any value from 1 to N-1.
+const secretFrom = bytes => to32(mod(toBig(bytes), N - 1n) + 1n);
+
+// The 32-byte public key (the x of the key's point) for a 32-byte secret key.
+function publicKey(secret) {
+  const d = toBig(secret);
+  if (d <= 0n || d >= N) throw new Error('bad secret key');
+  return to32(affine(mul(G, d))[0]);
+}
+
+// A 64-byte signature of a 32-byte message. aux is 32 bytes of fresh randomness.
+async function sign(message, secret, aux = crypto.getRandomValues(new Uint8Array(32))) {
+  const d0 = toBig(secret);
+  if (d0 <= 0n || d0 >= N) throw new Error('bad secret key');
+  const [px, py] = affine(mul(G, d0));
+  const d = py & 1n ? N - d0 : d0;
+  const mask = await tagged('BIP0340/aux', aux);
+  const t = to32(d).map((b, i) => b ^ mask[i]);
+  const k0 = mod(toBig(await tagged('BIP0340/nonce', t, to32(px), message)), N);
+  if (k0 === 0n) throw new Error('unusable nonce');
+  const [rx, ry] = affine(mul(G, k0));
+  const k = ry & 1n ? N - k0 : k0;
+  const e = mod(toBig(await tagged('BIP0340/challenge', to32(rx), to32(px), message)), N);
+  return concat(to32(rx), to32(mod(k + e * d, N)));
+}
+
+async function verify(message, pub, signature) {
+  if (pub.length !== 32 || signature.length !== 64) return false;
+  const point = liftX(toBig(pub));
+  const r = toBig(signature.subarray(0, 32));
+  const s = toBig(signature.subarray(32));
+  if (!point || r >= P || s >= N) return false;
+  const e = mod(toBig(await tagged('BIP0340/challenge', signature.subarray(0, 32), pub, message)), N);
+  const R = affine(add(mul(G, s), mul(point, N - e)));
+  return !!R && !(R[1] & 1n) && R[0] === r;
+}
+return { N, hex, unhex, concat, sha256, secretFrom, publicKey, sign, verify };
+})();
+
+// ---- js/vault.js
+__m["js/vault.js"] = (() => {
+// A shared library's keys, and how one of its songs or sets is sealed for the public stores.
+//
+// The library's name and password are stretched into three keys: one that signs every change (the stores
+// refuse a change to the library without it), one that encrypts what is sent (the stores hold only scrambled
+// text), and one that names each item without giving its title away. The password itself is never kept.
+const { sha256, concat, hex, unhex, secretFrom, publicKey, sign } = __m["js/schnorr.js"];
+
+const KIND = 30078; // "application data": a store keeps the newest item for each key and label
+// What a library holds: its songs, its sets, and one note about itself (its name, and that it exists).
+const KINDS = ['songs', 'sets', 'meta'];
+const MAX_SEALED = 100000; // characters; the stores refuse much larger messages
+const ROUNDS = 600000;
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+const cleanName = name => String(name || '').trim().replace(/\s+/g, ' ');
+
+const b64 = bytes => {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+
+// The keys, as plain text that can be kept on this device. Takes a second or so: the stretching is slow on
+// purpose, so that guessing passwords is slow too.
+async function deriveKeys(name, password, rounds = ROUNDS) {
+  const shown = cleanName(name);
+  const salt = enc.encode('chordfolio shared library v1\n' + shown.toLowerCase());
+  const base = await crypto.subtle.importKey('raw', enc.encode(String(password).normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+  const master = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: rounds }, base, 256));
+  const part = async label => sha256(concat(master, enc.encode(label)));
+  const secret = secretFrom(await part('sign'));
+  return { name: shown, secret: hex(secret), pub: hex(publicKey(secret)), seal: hex(await part('seal')), tag: hex(await part('tag')) };
+}
+
+// The keys ready for use.
+async function openVault(keys) {
+  const aes = await crypto.subtle.importKey('raw', unhex(keys.seal), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  return { name: keys.name, pub: keys.pub, secret: unhex(keys.secret), aes, tag: keys.tag };
+}
+
+// The label an item is stored under: the same on every device, and meaningless without the keys.
+async function labelOf(vault, kind, id) {
+  return hex(await sha256(enc.encode(`${vault.tag}\n${kind}\n${id}`))).slice(0, 40);
+}
+
+// record: { k: one of KINDS, id, t: time of the change in ms, d: the saved document, or null once deleted }
+async function seal(vault, record) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plain = enc.encode(JSON.stringify({ k: record.k, id: record.id, t: record.t, d: record.d ?? null }));
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, vault.aes, plain));
+  const content = b64(concat(iv, sealed));
+  if (content.length > MAX_SEALED) throw { code: 'too_large' };
+  const event = { pubkey: vault.pub, created_at: Math.floor(record.t / 1000), kind: KIND, tags: [['d', await labelOf(vault, record.k, record.id)]], content };
+  const id = await sha256(enc.encode(JSON.stringify([0, event.pubkey, event.created_at, event.kind, event.tags, event.content])));
+  event.id = hex(id);
+  event.sig = hex(await sign(id, vault.secret));
+  return event;
+}
+
+// The record inside an item from a store, or null when it was not made with this library's keys.
+async function unseal(vault, event) {
+  try {
+    if (!event || event.kind !== KIND || event.pubkey !== vault.pub || typeof event.content !== 'string' || event.content.length > MAX_SEALED * 2) return null;
+    const raw = unb64(event.content);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.subarray(0, 12) }, vault.aes, raw.subarray(12));
+    const r = JSON.parse(dec.decode(plain));
+    if (!r || !KINDS.includes(r.k) || typeof r.id !== 'string' || !r.id || !Number.isFinite(r.t)) return null;
+    const label = (event.tags || []).find(t => Array.isArray(t) && t[0] === 'd');
+    if (!label || label[1] !== await labelOf(vault, r.k, r.id)) return null;
+    return { k: r.k, id: r.id, t: r.t, d: r.d && typeof r.d === 'object' ? r.d : null };
+  } catch { return null; }
+}
+return { KIND, KINDS, MAX_SEALED, cleanName, deriveKeys, openVault, labelOf, seal, unseal };
+})();
+
+// ---- js/sync.js
+__m["js/sync.js"] = (() => {
+// Keeps a shared library in step between devices. Each song and set is one sealed item (see vault.js) held by
+// several public stores; a store keeps only the newest item under each label. Every device holds the whole
+// library itself, sends its changes to every store it can reach, and takes whatever is newer than its own.
+// A store that lost something is filled in again by the next device that connects.
+const { seal, unseal, labelOf, KIND, KINDS } = __m["js/vault.js"];
+
+// Public stores that took and returned sealed items when tested. Any of them may be away at times.
+const STORES = ['wss://nos.lol', 'wss://relay.snort.social', 'wss://relay.nostr.net', 'wss://relay.damus.io'];
+
+const PAGE = 500;
+const BACKOFF = [2000, 5000, 15000, 30000, 60000];
+const keyOf = (kind, id) => kind + '\n' + id;
+
+// records: { songs: Map(id -> rec), sets: Map(id -> rec), meta: Map(id -> rec) }, rec = { t, d, dirty?, seen?, tooLarge? }.
+// The caller owns the maps and saves them when save() is called.
+function createSync({ vault, records, onRemote = () => {}, onProblem = () => {}, onState = () => {}, save = () => {}, stores = STORES, connect = url => new WebSocket(url), now = () => Date.now(), pageSize = PAGE, pace = 60, echo = 1500 }) {
+  const links = stores.map(url => ({ url, ws: null, open: false, caught: false, failed: false, have: new Map(), want: new Set(), sent: new Map(), again: new Map(), tries: 0, timer: null, pumping: false, page: null, refused: '' }));
+  const labels = new Map();
+  const sealed = new Map();
+  let running = false;
+  let flushTimer = null;
+  let healTimer = null;
+  let lastSync = 0;
+  const watchers = new Set();
+
+  async function label(kind, id) {
+    const key = keyOf(kind, id);
+    if (!labels.has(key)) labels.set(key, await labelOf(vault, kind, id));
+    return labels.get(key);
+  }
+  const rec = key => { const [kind, id] = key.split('\n'); return records[kind] && records[kind].get(id); };
+
+  function state() {
+    let pending = 0;
+    for (const kind of KINDS) for (const r of records[kind].values()) if (r.dirty) pending++;
+    const caught = links.filter(l => l.open && l.caught);
+    const waiting = caught.length ? Math.min(...caught.map(l => l.want.size + l.sent.size)) : 0;
+    return {
+      stores: links.length,
+      open: links.filter(l => l.open).length,
+      caught: caught.length,
+      offline: links.every(l => l.failed && !l.open), // every store has been tried and none answered
+      pending: pending + waiting,
+      synced: caught.length > 0 && pending === 0 && waiting === 0,
+      lastSync,
+      refused: links.map(l => l.refused).find(Boolean) || '',
+    };
+  }
+  function changed() {
+    const st = state();
+    if (st.synced) lastSync = now();
+    onState(state());
+    for (const watch of [...watchers]) watch();
+  }
+
+  // --- sending ---------------------------------------------------------------------------
+
+  async function eventFor(key) {
+    const r = rec(key);
+    if (!r || r.tooLarge) return null;
+    const hit = sealed.get(key);
+    if (hit && hit.t === r.t) return hit.event;
+    const [kind, id] = key.split('\n');
+    try {
+      const event = await seal(vault, { k: kind, id, t: r.t, d: r.d });
+      sealed.set(key, { t: r.t, event });
+      return event;
+    } catch (e) {
+      if (e && e.code === 'too_large') { r.tooLarge = true; onProblem(kind, id, 'too_large'); }
+      return null;
+    }
+  }
+
+  async function pump(link) {
+    if (link.pumping) return;
+    link.pumping = true;
+    try {
+      while (running && link.open && link.caught && link.want.size) {
+        const key = link.want.values().next().value;
+        link.want.delete(key);
+        const r = rec(key);
+        if (!r || r.dirty) continue; // a dirty record is sent once it has its time
+        const [kind, id] = key.split('\n');
+        if ((link.have.get(await label(kind, id)) || 0) >= r.t) continue;
+        const event = await eventFor(key);
+        if (!event || !link.open) continue;
+        link.sent.set(event.id, { key, t: r.t });
+        try { link.ws.send(JSON.stringify(['EVENT', event])); } catch { link.sent.delete(event.id); link.want.add(key); break; }
+        if (pace) await new Promise(r2 => setTimeout(r2, pace));
+      }
+    } finally {
+      link.pumping = false;
+      changed();
+    }
+  }
+
+  function offer(key, only) {
+    for (const link of links) {
+      if (only && link !== only) continue;
+      link.want.add(key);
+      pump(link);
+    }
+  }
+
+  // Everything this device holds that a store lacks, or holds an older copy of.
+  async function heal(link) {
+    for (const kind of KINDS) {
+      for (const [id, r] of records[kind]) {
+        if (r.dirty || r.tooLarge) continue;
+        if ((link.have.get(await label(kind, id)) || 0) < r.t) link.want.add(keyOf(kind, id));
+      }
+    }
+    pump(link);
+  }
+
+  function flush() {
+    flushTimer = null;
+    let any = false;
+    for (const kind of KINDS) {
+      for (const [id, r] of records[kind]) {
+        if (!r.dirty) continue;
+        // a second later than anything seen for this item, so every store takes it as the newest
+        r.t = Math.max(now(), (r.t || 0) + 1000, (r.seen || 0) + 1000);
+        delete r.dirty;
+        delete r.seen;
+        delete r.tooLarge;
+        any = true;
+        offer(keyOf(kind, id));
+      }
+    }
+    if (any) save();
+    changed();
+  }
+
+  // The caller has changed a record and marked it dirty.
+  function touch() {
+    if (!running) return;
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(flush, 400);
+    changed();
+  }
+
+  // --- receiving -------------------------------------------------------------------------
+
+  async function take(link, event) {
+    const r = await unseal(vault, event);
+    if (!r) return;
+    const lab = event.tags.find(t => t[0] === 'd')[1];
+    if ((link.have.get(lab) || 0) < r.t) link.have.set(lab, r.t);
+    const mine = records[r.k].get(r.id);
+    if (mine && mine.dirty) { mine.seen = Math.max(mine.seen || 0, r.t); return; }
+    if (!mine || r.t > mine.t) {
+      records[r.k].set(r.id, { t: r.t, d: r.d });
+      sealed.set(keyOf(r.k, r.id), { t: r.t, event });
+      save();
+      onRemote(r.k, r.id, r.d);
+      // pass it on to any store that has not got it; a moment later, as it is probably on its way there already
+      const key = keyOf(r.k, r.id);
+      setTimeout(() => { if (running) offer(key); }, echo);
+    } else if (r.t < mine.t && link.caught) {
+      offer(keyOf(r.k, r.id), link);
+    }
+  }
+
+  function ask(link, until) {
+    const filter = { kinds: [KIND], authors: [vault.pub], limit: pageSize };
+    if (until) filter.until = until;
+    link.page = { id: until ? 'more' : 'all', count: 0, oldest: Infinity, until: until || 0 };
+    link.ws.send(JSON.stringify(['REQ', link.page.id, filter]));
+  }
+
+  function onMessage(link, data) {
+    let m;
+    try { m = JSON.parse(data); } catch { return; }
+    if (!Array.isArray(m)) return;
+    if (m[0] === 'EVENT' && m[2]) {
+      if (link.page && m[1] === link.page.id) { link.page.count++; link.page.oldest = Math.min(link.page.oldest, Number(m[2].created_at) || 0); }
+      link.work = (link.work || Promise.resolve()).then(() => take(link, m[2])).catch(() => {});
+    } else if (m[0] === 'EOSE') {
+      const page = link.page;
+      if (!page || m[1] !== page.id) return;
+      link.page = null;
+      // a full page may mean there is more; ask for what is older, unless that would ask the same thing again
+      if (page.count >= pageSize && page.oldest !== page.until) { ask(link, page.oldest); return; }
+      if (page.id === 'more') { try { link.ws.send(JSON.stringify(['CLOSE', 'more'])); } catch { /* closing anyway */ } }
+      (link.work || Promise.resolve()).then(() => { link.caught = true; link.tries = 0; changed(); return heal(link); });
+    } else if (m[0] === 'OK') {
+      const s = link.sent.get(m[1]);
+      if (!s) return;
+      link.sent.delete(m[1]);
+      const [kind, id] = s.key.split('\n');
+      if (m[2]) {
+        label(kind, id).then(lab => { if ((link.have.get(lab) || 0) < s.t) link.have.set(lab, s.t); changed(); });
+        link.again.delete(s.key);
+        link.refused = '';
+      } else if (/rate|slow|busy|try again/i.test(String(m[3])) && (link.again.get(s.key) || 0) < 5) {
+        const n = (link.again.get(s.key) || 0) + 1;
+        link.again.set(s.key, n);
+        setTimeout(() => { if (running && link.open) { link.want.add(s.key); pump(link); } }, 4000 * n);
+      } else {
+        link.refused = String(m[3] || 'refused').slice(0, 160);
+      }
+      changed();
+    } else if (m[0] === 'CLOSED' && link.page && m[1] === link.page.id) {
+      link.failed = true;
+      changed();
+    }
+  }
+
+  // --- connections -----------------------------------------------------------------------
+
+  function open(link) {
+    if (!running || link.ws) return;
+    clearTimeout(link.timer);
+    let ws;
+    try { ws = connect(link.url); } catch { link.failed = true; retry(link); changed(); return; }
+    link.ws = ws;
+    const giveUp = setTimeout(() => { if (!link.open) { try { ws.close(); } catch { /* gone */ } dropped(link, ws); } }, 12000);
+    ws.onopen = () => { clearTimeout(giveUp); if (link.ws !== ws) return; link.open = true; link.failed = false; ask(link); changed(); };
+    ws.onmessage = e => { if (link.ws === ws) onMessage(link, e.data); };
+    ws.onclose = () => { clearTimeout(giveUp); dropped(link, ws); };
+    ws.onerror = () => { /* a close follows */ };
+  }
+
+  function dropped(link, ws) {
+    if (link.ws !== ws) return;
+    link.ws = null;
+    link.open = false;
+    link.caught = false;
+    link.failed = true;
+    link.page = null;
+    for (const s of link.sent.values()) link.want.add(s.key);
+    link.sent.clear();
+    retry(link);
+    changed();
+  }
+
+  function retry(link) {
+    if (!running) return;
+    clearTimeout(link.timer);
+    link.timer = setTimeout(() => open(link), BACKOFF[Math.min(link.tries++, BACKOFF.length - 1)]);
+  }
+
+  function wake() {
+    if (!running) return;
+    for (const link of links) if (!link.ws) { link.tries = 0; open(link); }
+  }
+  const onVisible = () => { if (typeof document === 'undefined' || document.visibilityState === 'visible') wake(); };
+
+  return {
+    start() {
+      if (running) return;
+      running = true;
+      for (const link of links) open(link);
+      flush();
+      healTimer = setInterval(() => { for (const link of links) if (link.open && link.caught) heal(link); }, 120000);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('online', wake);
+        document.addEventListener('visibilitychange', onVisible);
+      }
+    },
+    stop() {
+      running = false;
+      clearTimeout(flushTimer);
+      clearInterval(healTimer);
+      for (const link of links) {
+        clearTimeout(link.timer);
+        const ws = link.ws;
+        link.ws = null;
+        link.open = false;
+        link.caught = false;
+        if (ws) { try { ws.close(); } catch { /* gone */ } }
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', wake);
+        document.removeEventListener('visibilitychange', onVisible);
+      }
+    },
+    touch,
+    state,
+    // Resolves once every store has either sent all it holds or could not be reached; or a little after the
+    // first store has, so one slow store does not hold everything up; or after ms.
+    settle(ms = 15000, grace = 4000) {
+      return new Promise(done => {
+        let graceTimer = null;
+        const timer = setTimeout(finish, ms);
+        function finish() {
+          clearTimeout(timer);
+          clearTimeout(graceTimer);
+          watchers.delete(watch);
+          done(state());
+        }
+        function watch() {
+          if (links.every(l => l.caught || l.failed)) finish();
+          else if (!graceTimer && links.some(l => l.caught)) graceTimer = setTimeout(finish, grace);
+        }
+        watchers.add(watch);
+        watch();
+      });
+    },
+  };
+}
+return { STORES, createSync };
+})();
+
+// ---- js/share.js
+__m["js/share.js"] = (() => {
+// The shared library this device is connected to, if any: where it is remembered, and joining or starting one.
+// The device's own library stays under its own key, untouched, and comes back when the shared one is left.
+const { local } = __m["js/util.js"];
+const { inArtifact } = __m["js/platform.js"];
+const { deriveKeys, openVault, cleanName, KINDS } = __m["js/vault.js"];
+const { createSync } = __m["js/sync.js"];
+
+const PERSONAL_KEY = 'chordfolio.library.v1';
+const SHARED_KEY = 'chordfolio.shared.v1';
+const MIN_NAME = 3;
+const MIN_PASSWORD = 8;
+
+// A Claude artifact may not reach other sites, and keeps each viewer's library in their account instead.
+const sharingAvailable = !inArtifact && typeof WebSocket !== 'undefined' && typeof crypto !== 'undefined' && !!crypto.subtle;
+
+function savedShare() {
+  const s = local.get(SHARED_KEY);
+  return s && s.keys && s.keys.secret && s.keys.pub && s.keys.seal && s.keys.tag && s.records ? s : null;
+}
+
+function recordsFrom(saved) {
+  const out = { songs: new Map(), sets: new Map(), meta: new Map() };
+  for (const kind of KINDS) {
+    for (const [id, r] of Object.entries((saved && saved.records && saved.records[kind]) || {})) {
+      if (r && Number.isFinite(r.t)) out[kind].set(id, r);
+    }
+  }
+  return out;
+}
+
+function saveShare(saved, records) {
+  const plain = { songs: {}, sets: {}, meta: {} };
+  for (const kind of KINDS) for (const [id, r] of records[kind]) plain[kind][id] = r;
+  return local.set(SHARED_KEY, { v: 1, keys: saved.keys, since: saved.since, records: plain });
+}
+
+const forgetShare = () => local.remove(SHARED_KEY);
+
+// Looks the library up in the stores and, when all is well, remembers it on this device. The page is then
+// reloaded by the caller to open it. Throws { code: 'name' | 'password' | 'unreachable' | 'notfound' |
+// 'exists' | 'storage', found }.
+//   create  start a new library (refused with 'exists' when one answers to this name and password)
+//   bring   put this device's own songs and sets into it
+async function connectShare({ name, password, create = false, bring = false, joinIfExists = false, sync = {} }) {
+  if (cleanName(name).length < MIN_NAME) throw { code: 'name' };
+  if (String(password || '').length < MIN_PASSWORD) throw { code: 'password' };
+  const keys = await deriveKeys(name, password);
+  const vault = await openVault(keys);
+  const records = { songs: new Map(), sets: new Map(), meta: new Map() };
+  const engine = createSync({ vault, records, ...sync });
+  engine.start();
+  const st = await engine.settle(sync.wait || 15000, sync.grace || 2500);
+  engine.stop();
+  const found = records.songs.size + records.sets.size;
+  const exists = found > 0 || records.meta.size > 0;
+  if (!st.caught) throw { code: 'unreachable' };
+  if (create && exists && !joinIfExists) throw { code: 'exists', found };
+  if (!create && !exists) throw { code: 'notfound' };
+  // the library's note about itself: without it a library nobody has changed yet could not be found
+  const note = records.meta.get('library');
+  if (note && note.d && typeof note.d.name === 'string' && cleanName(note.d.name).toLowerCase() === keys.name.toLowerCase()) keys.name = cleanName(note.d.name);
+  else if (!note) records.meta.set('library', { t: 0, d: { id: 'library', name: keys.name, started: Date.now() }, dirty: true });
+  let brought = 0;
+  if (bring) {
+    const own = local.get(PERSONAL_KEY) || {};
+    for (const kind of ['songs', 'sets']) {
+      for (const doc of Object.values(own[kind] || {})) {
+        if (!doc || !doc.id || records[kind].has(doc.id)) continue;
+        // joining a library that exists: do not carry over this device's removals of starter songs
+        if (exists && doc.deleted) continue;
+        records[kind].set(doc.id, { t: 0, d: doc, dirty: true });
+        brought++;
+      }
+    }
+  }
+  if (!saveShare({ keys, since: Date.now() }, records)) throw { code: 'storage' };
+  return { name: keys.name, found, brought };
+}
+return { PERSONAL_KEY, SHARED_KEY, MIN_NAME, MIN_PASSWORD, sharingAvailable, savedShare, recordsFrom, saveShare, forgetShare, connectShare };
+})();
+
 // ---- js/store.js
 __m["js/store.js"] = (() => {
 // The library and the sets, kept in the viewer's private store when the page runs as a Claude artifact,
-// otherwise in this browser. Starter songs and sample sets ship with the page and are never written out:
+// otherwise in this browser, or, when the device has joined a shared library, in step with the other devices. Starter songs and sample sets ship with the page and are never written out:
 // what is saved for them is only what the viewer changed (a patch) or that they removed them (a tombstone).
 const { BUILTIN_SONGS, sampleSets } = __m["js/library.js"];
 const { local, uid, cleanId } = __m["js/util.js"];
 const { use, inArtifact } = __m["js/platform.js"];
+const { PERSONAL_KEY: LOCAL_KEY, SHARED_KEY, savedShare, recordsFrom, saveShare, forgetShare } = __m["js/share.js"];
+const { openVault } = __m["js/vault.js"];
+const { createSync } = __m["js/sync.js"];
 
-const LOCAL_KEY = 'chordfolio.library.v1';
 const PREFS_KEY = 'chordfolio.prefs.v1';
 
 const PREF_DEFAULTS = {
@@ -1572,6 +2204,7 @@ const ERRORS = {
   revoked: 'The connection to your saved library was lost. Changes made now will not be saved.',
   resource_exhausted: 'Saving is busy. Your last change may not have been saved; try it again in a moment.',
   local: 'This browser would not save your changes (storage is full or blocked).',
+  too_large: 'One song is too long to share. It is kept on this device only; shorten it to share it.',
 };
 
 function sanitizeSong(raw) {
@@ -1621,6 +2254,8 @@ function createStore({ today = new Date() } = {}) {
   const writing = { songs: new Set(), sets: new Set() };
   const state = { mode: 'starting', message: '', error: '', loading: true };
   let backend = null;
+  let share = null; // { name, stores, open, caught, pending, synced, ... } while a shared library is open
+  let leaveShare = null;
 
   const emit = what => {
     cache = {};
@@ -2100,8 +2735,100 @@ function createStore({ today = new Date() } = {}) {
     );
   }
 
+  // A document from another device, made safe to keep.
+  function cleanDoc(kind, id, raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.deleted) return { id, deleted: true, updatedAt: Number(raw.updatedAt) || 0 };
+    if (kind === 'songs') {
+      const doc = { id, ...sanitizeSong(raw), updatedAt: Number(raw.updatedAt) || 0 };
+      if (!builtinSongs.has(id)) doc.createdAt = Number(raw.createdAt) || doc.updatedAt;
+      return doc;
+    }
+    return { id, ...sanitizeSet(raw), createdAt: Number(raw.createdAt) || 0, updatedAt: Number(raw.updatedAt) || 0 };
+  }
+
+  function useShared(saved) {
+    const records = recordsFrom(saved);
+    let engine = null;
+    let timer = null;
+    const flush = () => {
+      timer = null;
+      if (!saveShare(saved, records)) setState({ error: ERRORS.local });
+    };
+    const saveSoon = () => { if (!timer) timer = setTimeout(flush, 150); };
+    backend = {
+      kind: 'shared',
+      write(kind, id, get, done) {
+        const doc = get();
+        const r = records[kind].get(id) || { t: 0 };
+        r.d = doc ? clone(doc) : null; // null marks a removal, which the other devices must hear of too
+        r.dirty = true;
+        records[kind].set(id, r);
+        saveSoon();
+        if (engine) engine.touch();
+        if (done) done();
+      },
+    };
+    window.addEventListener('pagehide', () => { if (timer) { clearTimeout(timer); flush(); } });
+    // left, or joined to another library, in another tab
+    window.addEventListener('storage', e => { if (e.key === SHARED_KEY && (!e.newValue || !e.newValue.includes(saved.keys.pub))) location.reload(); });
+    ready.prefs = true;
+    for (const kind of ['songs', 'sets']) {
+      const entries = [];
+      for (const [id, r] of records[kind]) {
+        const doc = r.d && cleanDoc(kind, id, r.d);
+        if (doc) entries.push([id, doc]);
+      }
+      receive(kind, entries, true);
+    }
+    share = { name: saved.keys.name, stores: 0, open: 0, caught: 0, pending: 0, synced: false, offline: false, lastSync: 0, refused: '' };
+    setState({ mode: 'shared', loading: false, message: '' });
+
+    const fresh = new Set();
+    let freshTimer = null;
+    let stateTimer = null;
+    let latest = null;
+    openVault(saved.keys).then(vault => {
+      engine = createSync({
+        vault,
+        records,
+        save: saveSoon,
+        onRemote(kind, id, d) {
+          if (kind !== 'songs' && kind !== 'sets') return;
+          const doc = d && cleanDoc(kind, id, d);
+          if (doc) docs[kind].set(id, doc); else docs[kind].delete(id);
+          fresh.add(kind);
+          // a library arriving for the first time brings hundreds of these: tell the views once
+          if (!freshTimer) freshTimer = setTimeout(() => { freshTimer = null; for (const k of fresh) emit(k); fresh.clear(); }, 60);
+        },
+        onProblem(kind, id, code) { setState({ error: ERRORS[code] || 'A change could not be shared.' }); },
+        onState(st) {
+          latest = st;
+          if (!stateTimer) stateTimer = setTimeout(() => {
+            stateTimer = null;
+            const next = { name: saved.keys.name, ...latest };
+            const moved = ['open', 'caught', 'pending', 'synced', 'offline', 'refused'].some(k => next[k] !== share[k]);
+            share = next;
+            if (moved) emit('status');
+          }, 250);
+        },
+      });
+      engine.start();
+    }).catch(() => setState({ error: 'The shared library could not be opened in this browser.' }));
+
+    leaveShare = () => {
+      if (engine) engine.stop();
+      clearTimeout(timer);
+      forgetShare();
+    };
+  }
+
   async function start() {
-    if (!inArtifact) { useLocal(''); return; }
+    if (!inArtifact) {
+      const saved = savedShare();
+      if (saved) useShared(saved); else useLocal('');
+      return;
+    }
     setState({ mode: 'connecting', loading: true, message: 'Loading your library…' });
     const slow = setTimeout(() => {
       if (state.mode === 'connecting') setState({ message: 'Still reaching your saved library. Changes you make now will be saved once it answers.' });
@@ -2119,7 +2846,9 @@ function createStore({ today = new Date() } = {}) {
   return {
     start,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    status: () => ({ ...state, ready: { ...ready } }),
+    status: () => ({ ...state, ready: { ...ready }, shared: share ? { ...share } : null }),
+    // Stops sharing on this device. The caller reloads the page, which opens the device's own library again.
+    leaveShared() { if (leaveShare) leaveShare(); },
     clearError() { if (state.error) setState({ error: '' }); },
     songs, song, sets, set, tags,
     prefs: () => prefs,
@@ -5938,23 +6667,109 @@ return { mountPlay };
 
 // ---- js/views/prefs.js
 __m["js/views/prefs.js"] = (() => {
-// Settings: how charts look, and the library's backup.
-const { esc, plural, safeFilename, ymd } = __m["js/util.js"];
+// Settings: how charts look, the library's backup, and sharing a library between devices.
+const { esc, plural, safeFilename, ymd, session } = __m["js/util.js"];
 const { saveFile, canSaveFiles, inArtifact } = __m["js/platform.js"];
 const { toast, copyOrShow, confirmDialog } = __m["js/ui.js"];
 const { INSTRUMENT_LABEL } = __m["js/views/shared.js"];
 const { BUILTIN_SONGS } = __m["js/library.js"];
 const { webImportAvailable, cleanRelay, fetchPage } = __m["js/relay.js"];
 const { searchUrl, pageData } = __m["js/webimport.js"];
+const { sharingAvailable, connectShare, MIN_NAME, MIN_PASSWORD } = __m["js/share.js"];
 
 function mountPrefs(el, ctx) {
   const { store } = ctx;
+  // what is typed into the sharing form, kept while the page redraws around it
+  const form = { mode: 'join', name: '', password: '', bring: false, busy: false, out: '', bad: false };
 
   function storageText() {
     const st = store.status();
     if (st.mode === 'db') return st.loading ? 'Loading your library…' : 'Your songs, sets and settings are saved to your account. They are private to you: other people who open this page see their own library, not yours.';
+    if (st.mode === 'shared') return `This device is showing the shared library “${st.shared.name}”. Changes made here reach the other devices, and theirs reach this one. This device's own library is kept aside and comes back when you leave the shared one.`;
     if (st.mode === 'local') return st.message || 'Your songs, sets and settings are saved in this browser on this device. Save a backup now and then, or to move your library to another device.';
     return 'Loading your library…';
+  }
+
+  function shareLine(sh) {
+    if (sh.offline) return 'Offline. Changes are kept on this device and sent when it is back online.';
+    if (!sh.caught) return 'Connecting…';
+    if (sh.pending) return `Sending ${plural(sh.pending, 'change')}…`;
+    return `In step with the other devices (${sh.caught} of ${sh.stores} stores reachable).`;
+  }
+
+  function shareCard() {
+    if (!sharingAvailable) return '';
+    const sh = store.status().shared;
+    if (sh) {
+      return `<section class="card share">
+        <h2 class="h2">Shared library</h2>
+        <p class="share-name"><b>${esc(sh.name)}</b></p>
+        <p class="share-state" role="status">${esc(shareLine(sh))}</p>
+        ${sh.refused ? `<p class="muted small">One store refused a change (“${esc(sh.refused)}”). The other stores still have it.</p>` : ''}
+        <p class="muted">To connect another device: open Chordfolio on it, go to Settings, choose <b>Join a shared library</b>, and enter this library's name and its password. Anyone who has both can read and change the library, so give them only to people you trust.</p>
+        <p class="row-btns"><button type="button" class="btn" data-act="share-leave">Leave this library</button></p>
+      </section>`;
+    }
+    const create = form.mode === 'create';
+    return `<section class="card share">
+      <h2 class="h2">Shared library</h2>
+      <p>Keep one library on several devices, or share one with your band. Only devices where the library's name and password are entered can open it: songs and sets are encrypted on the device before they are sent, and the password never leaves it.</p>
+      <form class="share-form">
+        <fieldset class="optset"><legend>What to do</legend>
+          <label class="opt"><input type="radio" name="shareMode" value="join"${create ? '' : ' checked'}><span>Join a shared library</span></label>
+          <label class="opt"><input type="radio" name="shareMode" value="create"${create ? ' checked' : ''}><span>Start a new one</span></label>
+        </fieldset>
+        <label class="fld"><span>Library name</span><input name="shareName" autocomplete="off" autocapitalize="words" spellcheck="false" maxlength="60" placeholder="${create ? 'For example: Sunday Band' : 'The name it was given'}" value="${esc(form.name)}"></label>
+        <label class="fld"><span>Password <small>${create ? `at least ${MIN_PASSWORD} characters; longer is safer` : 'capitals matter'}</small></span><input name="sharePass" type="password" autocomplete="off" value="${esc(form.password)}"></label>
+        <label class="check"><input type="checkbox" name="shareBring"${form.bring ? ' checked' : ''}><span>${create ? 'Start it with the songs and sets on this device' : 'Also add this device’s songs and sets to it'}</span></label>
+        <p class="row-btns"><button class="btn primary" data-act="share-go"${form.busy ? ' disabled' : ''}>${form.busy ? 'Working…' : create ? 'Start sharing' : 'Join'}</button><span class="share-out ${form.bad ? 'bad' : 'muted'}" role="status">${esc(form.out)}</span></p>
+      </form>
+      <p class="muted small">This device's own library is kept as it is, and comes back when you leave the shared one. The shared copy is held, encrypted, by public stores run by other people; every connected device also keeps the whole library and puts back anything a store loses. Choose a password that is hard to guess and keep it somewhere safe: it cannot be shown again or recovered.</p>
+    </section>`;
+  }
+
+  const SHARE_ERRORS = {
+    name: `Give the library a name of at least ${MIN_NAME} characters.`,
+    password: `Use a password of at least ${MIN_PASSWORD} characters.`,
+    unreachable: 'None of the stores could be reached. Check your connection and try again.',
+    notfound: 'No shared library has that name and password. Check both, letter for letter; capitals matter in the password.',
+    storage: 'This browser would not save the library (its storage is full or blocked).',
+  };
+
+  async function shareGo(joinIfExists = false) {
+    if (form.busy) return;
+    const create = form.mode === 'create';
+    Object.assign(form, { busy: true, bad: false, out: create ? 'Checking that the name is free…' : 'Looking for the library…' });
+    render();
+    try {
+      const r = await connectShare({ name: form.name, password: form.password, create, bring: form.bring, joinIfExists });
+      session.set('chordfolio.note', r.found ? `Joined “${r.name}”: ${plural(r.found, 'shared item')} found.` : `“${r.name}” is ready. Join it from your other devices with the same name and password.`);
+      form.password = '';
+      location.hash = 'songs';
+      location.reload();
+    } catch (e) {
+      const code = e && e.code;
+      form.busy = false;
+      if (code === 'exists') {
+        form.out = '';
+        render();
+        if (await confirmDialog('That library already exists', `A shared library with this name and password already holds ${plural(e.found, 'item')}. Join it instead?`, 'Join it')) { form.mode = 'join'; return shareGo(true); }
+        return;
+      }
+      Object.assign(form, { bad: true, out: SHARE_ERRORS[code] || 'The shared library could not be opened. Try again.' });
+      render();
+    }
+  }
+
+  async function shareLeave() {
+    const sh = store.status().shared;
+    if (!sh) return;
+    const unsent = sh.pending ? ` ${plural(sh.pending, 'change')} not yet sent from this device would be lost.` : '';
+    if (!await confirmDialog(`Leave “${sh.name}”?`, `This device goes back to its own library. The shared library stays as it is for the other devices, and you can join it again with its name and password.${unsent}`, 'Leave', true)) return;
+    store.leaveShared();
+    session.set('chordfolio.note', `You left “${sh.name}”. This is this device's own library again.`);
+    location.hash = 'songs';
+    location.reload();
   }
 
   function render() {
@@ -5986,6 +6801,7 @@ function mountPrefs(el, ctx) {
           ${hidden ? `<button type="button" class="btn" data-act="restore">Bring back ${plural(hidden, 'hidden starter')}</button>` : ''}
         </p>
       </section>
+      ${shareCard()}
       ${webImportAvailable ? `<section class="card relay">
         <h2 class="h2">Finding songs on the web</h2>
         <p>Import can search Ultimate Guitar and read chord pages for you. A web page may not read other sites itself, so the request goes through a relay. Without one of your own, Chordfolio uses shared public relays, which work with no setup but can be slow or down at times.</p>
@@ -6011,6 +6827,8 @@ function mountPrefs(el, ctx) {
 
   const onInput = e => {
     const t = e.target;
+    if (t.name === 'shareName') form.name = t.value;
+    else if (t.name === 'sharePass') form.password = t.value;
     if (t.type === 'range') {
       const out = t.closest('label').querySelector('output');
       if (out) out.textContent = t.name === 'fontSize' ? t.value + 'px' : t.value;
@@ -6019,6 +6837,9 @@ function mountPrefs(el, ctx) {
   };
   const onChange = e => {
     const t = e.target;
+    if (t.name === 'shareMode') { form.mode = t.value; form.bring = t.value === 'create'; form.out = ''; render(); return; }
+    if (t.name === 'shareBring') { form.bring = t.checked; return; }
+    if (t.name === 'shareName' || t.name === 'sharePass') return;
     if (t.type === 'radio') store.setPrefs({ [t.name]: t.value });
     else if (t.type === 'checkbox') store.setPrefs({ [t.name]: t.checked });
     else if (t.type === 'range') store.setPrefs({ [t.name]: Number(t.value) });
@@ -6033,6 +6854,8 @@ function mountPrefs(el, ctx) {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const json = () => JSON.stringify(store.exportBackup(), null, 1);
+    if (b.dataset.act === 'share-go') { e.preventDefault(); shareGo(); return; }
+    if (b.dataset.act === 'share-leave') { shareLeave(); return; }
     if (b.dataset.act === 'backup') {
       try {
         await saveFile(safeFilename(`Chordfolio backup ${ymd(new Date())}`) + '.json', json(), 'application/json');
@@ -6065,16 +6888,25 @@ function mountPrefs(el, ctx) {
       if (await confirmDialog('Bring back the starter songs and sample sets?', 'Any starter songs or sample sets you deleted are restored. Your own songs are not touched.', 'Bring them back')) store.restoreStarters();
     }
   };
+  const onSubmit = e => { if (e.target.closest('.share-form')) { e.preventDefault(); shareGo(); } };
+  el.addEventListener('submit', onSubmit);
   el.addEventListener('input', onInput);
   el.addEventListener('change', onChange);
   el.addEventListener('click', onClick);
   render();
   return {
     update(what) {
-      if (what === 'status' || what === 'songs' || what === 'sets') render();
+      // while something is being typed, only the sharing line is refreshed: redrawing would take the cursor
+      const typing = el.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName) && /^(text|url|password|search|)$/.test(document.activeElement.type || '');
+      if (typing) {
+        const sh = store.status().shared;
+        const line = el.querySelector('.share-state');
+        if (what === 'status' && sh && line) line.textContent = shareLine(sh);
+      } else if (what === 'status' || what === 'songs' || what === 'sets') render();
       else if (what === 'prefs' && !el.contains(document.activeElement)) render();
     },
     destroy() {
+      el.removeEventListener('submit', onSubmit);
       el.removeEventListener('input', onInput);
       el.removeEventListener('change', onChange);
       el.removeEventListener('click', onClick);
@@ -6090,7 +6922,7 @@ __m["js/main.js"] = (() => {
 // #edit-<id>, #import, #prefs), keeps the header and status line, and hands store changes to the view.
 const { createStore } = __m["js/store.js"];
 const { registerServiceWorker, prepareDownloads, inArtifact } = __m["js/platform.js"];
-const { esc } = __m["js/util.js"];
+const { esc, session } = __m["js/util.js"];
 const { closePopover } = __m["js/ui.js"];
 const { mountLibrary } = __m["js/views/songs.js"];
 const { mountEditor } = __m["js/views/editor.js"];
@@ -6216,6 +7048,11 @@ function renderStatus() {
   let cls = '';
   if (st.loading) { text = 'Loading…'; cls = 'busy'; }
   else if (st.mode === 'db') { text = 'Saved to your account'; cls = 'ok'; }
+  else if (st.mode === 'shared') {
+    const sh = st.shared || {};
+    text = `Shared: ${sh.name || ''}` + (sh.synced ? '' : sh.offline ? ' · offline' : ' · syncing…');
+    cls = sh.synced ? 'ok' : sh.offline ? 'warn' : 'busy';
+  }
   else if (st.mode === 'local') { text = inArtifact ? 'Saved in this browser only' : 'Saved in this browser'; cls = inArtifact ? 'warn' : 'ok'; }
   $status.className = 'status ' + cls;
   $status.textContent = text;
@@ -6256,6 +7093,9 @@ document.getElementById('skip').addEventListener('click', () => $view.focus());
 
 route(parse(location.hash.slice(1)));
 renderStatus();
+// said once, after the page reloads into or out of a shared library
+const note = session.get('chordfolio.note', '');
+if (note) { session.set('chordfolio.note', ''); setTimeout(() => toast(note, { ms: 6000 }), 300); }
 setTimeout(() => {
   store.start();
   prepareDownloads().then(() => { if (current.view && current.view.update) current.view.update('status'); });

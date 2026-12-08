@@ -10,6 +10,7 @@ import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { pageFor, prePage } from './fixtures.mjs';
+import { FakeRelay } from './fakerelay.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
@@ -384,6 +385,119 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await context.close();
 }
 
+// ---- a shared library on two devices -------------------------------------------------------
+{
+  step = 'shared library: start one';
+  const stores = new Map(); // one stand-in store for each address the page reaches for
+  const sockets = new Set();
+  const wire = context => context.routeWebSocket(/^wss:\/\//, ws => {
+    const host = new URL(ws.url()).host;
+    if (!stores.has(host)) stores.set(host, new FakeRelay());
+    const relay = stores.get(host);
+    if (relay.down) { ws.close(); return; }
+    const client = relay.join(text => ws.send(text));
+    sockets.add(ws);
+    ws.onMessage(m => relay.handle(client, String(m)));
+    ws.onClose(() => { relay.clients.delete(client); sockets.delete(ws); });
+  });
+  const storesDown = down => {
+    for (const r of stores.values()) { r.down = down; if (down) r.dropAll(); }
+    if (down) for (const ws of [...sockets]) { sockets.delete(ws); ws.close(); }
+  };
+  const ownSong = () => {
+    if (!localStorage.getItem('chordfolio.library.v1')) localStorage.setItem('chordfolio.library.v1', JSON.stringify({ version: 1, songs: { 'my-own-song-ab12': { id: 'my-own-song-ab12', title: 'My Own Song', artist: 'Me', key: 'G', time: '', tempo: null, capo: 0, transpose: 0, tags: [], copyright: '', notes: '', content: '[G]La la [D]la', createdAt: 1, updatedAt: 1 } }, sets: {} }));
+  };
+  const a = await open({}, ownSong);
+  await wire(a.context);
+  await a.page.goto(base + '#prefs');
+  await a.page.waitForSelector('.share input[name=shareName]');
+  await shot(a.page, 'share-form');
+  await a.page.check('.share input[name=shareMode][value=create]');
+  assert.equal(await a.page.isChecked('.share input[name=shareBring]'), true, 'a new library starts with this device\'s songs');
+  await a.page.fill('.share input[name=shareName]', 'Test Band');
+  await a.page.fill('.share input[name=sharePass]', 'short');
+  await a.page.click('[data-act=share-go]');
+  await a.page.waitForFunction(() => /at least 8/.test(document.querySelector('.share-out').textContent));
+  await a.page.fill('.share input[name=sharePass]', 'open sesame 42');
+  await a.page.click('[data-act=share-go]');
+  await a.page.waitForFunction(() => /Shared: Test Band/.test(document.getElementById('status').textContent), null, { timeout: 15000 });
+  await a.page.waitForFunction(() => /is ready/.test(document.getElementById('toast').textContent));
+  await a.page.waitForSelector('.rows a[href="#song-my-own-song-ab12"]');
+  await a.page.waitForFunction(() => !/syncing|offline/.test(document.getElementById('status').textContent), null, { timeout: 8000 });
+  const sent = JSON.stringify([...stores.values()].flatMap(r => [...r.items.values()]));
+  assert.ok(stores.size >= 3, `several stores are used (${stores.size})`);
+  assert.ok([...stores.values()].every(r => r.items.size === 2), 'each store holds the song and the library\'s note about itself');
+  assert.ok(!/My Own Song|La la|my-own-song|Test Band|open sesame/i.test(sent), 'nothing readable reaches a store');
+
+  step = 'shared library: wrong password';
+  const b = await open({ ...devices['iPhone 13'] });
+  await wire(b.context);
+  await b.page.goto(base + '#prefs');
+  await b.page.waitForSelector('.share input[name=shareName]');
+  await b.page.fill('.share input[name=shareName]', 'test band');
+  await b.page.fill('.share input[name=sharePass]', 'open sesame 43');
+  await b.page.click('[data-act=share-go]');
+  await b.page.waitForFunction(() => /No shared library has that name and password/.test(document.querySelector('.share-out').textContent), null, { timeout: 15000 });
+  assert.match(await b.page.locator('#status').textContent() + await b.page.locator('#status').getAttribute('title'), /Saved in this browser/, 'still on its own library');
+
+  step = 'shared library: join';
+  await b.page.fill('.share input[name=sharePass]', 'open sesame 42');
+  await b.page.click('[data-act=share-go]');
+  await b.page.waitForFunction(() => /Shared: Test Band/.test(document.getElementById('status').title), null, { timeout: 15000 });
+  await b.page.waitForSelector('.rows a[href="#song-my-own-song-ab12"]');
+  await shot(b.page, 'share-phone-joined');
+
+  step = 'shared library: a song added on one device shows on the other';
+  await go(b.page, 'import');
+  await b.page.waitForSelector('#paste-text');
+  await b.page.fill('#paste-text', 'Shared From The Phone\nJane Doe\n\nEm         C\nWalking down by the river\nG             D\nWatching the water go\n');
+  await b.page.waitForTimeout(500);
+  await b.page.locator('button[data-act=save]').click();
+  await b.page.waitForSelector('.song .chart');
+  await go(a.page, 'songs');
+  await a.page.waitForFunction(() => [...document.querySelectorAll('.rows li')].some(li => /Shared From The Phone/.test(li.textContent)), null, { timeout: 8000 });
+
+  step = 'shared library: a removal reaches the other device';
+  await a.page.click('.rows a[href="#song-pd-amazing-grace"]');
+  await a.page.waitForSelector('.song .chart .sec');
+  await a.page.click('.song [data-act=more]');
+  await a.page.click('.menu [data-pick=delete]');
+  await a.page.click('#dlg .btn.danger');
+  await go(b.page, 'songs');
+  await b.page.waitForFunction(() => !document.querySelector('.rows a[href="#song-pd-amazing-grace"]'), null, { timeout: 8000 });
+
+  step = 'shared library: changes made offline arrive later';
+  storesDown(true);
+  await b.page.reload();
+  await b.page.waitForSelector('.rows a[href="#song-my-own-song-ab12"]');
+  assert.equal(await b.page.locator('.rows a[href="#song-pd-amazing-grace"]').count(), 0, 'the shared library is on the device, also offline');
+  await b.page.waitForFunction(() => /offline/.test(document.getElementById('status').title), null, { timeout: 8000 });
+  await b.page.click('.rows a[href="#song-my-own-song-ab12"]');
+  await b.page.waitForSelector('.song .chart');
+  await b.page.click('.song [data-act=more]');
+  await b.page.click('.menu [data-pick=delete]');
+  await b.page.click('#dlg .btn.danger');
+  await b.page.waitForTimeout(400);
+  storesDown(false);
+  await b.page.reload();
+  await a.page.waitForFunction(() => !document.querySelector('.rows a[href="#song-my-own-song-ab12"]'), null, { timeout: 12000 });
+
+  step = 'shared library: settings while connected, and leaving';
+  await go(a.page, 'prefs');
+  await a.page.waitForSelector('.share-state');
+  await a.page.waitForFunction(() => /In step with the other devices/.test(document.querySelector('.share-state').textContent), null, { timeout: 8000 });
+  await shot(a.page, 'share-connected');
+  await a.page.click('[data-act=share-leave]');
+  await a.page.click('#dlg .btn.danger');
+  await a.page.waitForFunction(() => /Saved in this browser/.test(document.getElementById('status').textContent), null, { timeout: 8000 });
+  await a.page.waitForSelector('.rows a[href="#song-my-own-song-ab12"]');
+  assert.equal(await a.page.locator('.rows a[href="#song-pd-amazing-grace"]').count(), 1, 'the device\'s own library is as it was');
+  assert.ok(![...await a.page.locator('.rows li').allTextContents()].some(t => /Shared From The Phone/.test(t)), 'and holds none of the shared songs');
+  problems.splice(0, problems.length, ...problems.filter(p => !/shared library: changes made offline/.test(p)));
+  await a.context.close();
+  await b.context.close();
+}
+
 // ---- as an artifact ------------------------------------------------------------------------
 {
   step = 'artifact';
@@ -442,6 +556,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   step = 'artifact prefs';
   await go(page, 'prefs');
   await page.waitForSelector('input[name=instrument]');
+  assert.equal(await page.locator('.share').count(), 0, 'no shared library in the artifact, which keeps each viewer\'s library in their account');
   await page.check('input[name=instrument][value=piano]');
   await page.waitForFunction(() => window.__docs.get('data/users/u123/prefs')?.instrument === 'piano', null, { timeout: 3000 });
   await page.click('[data-act=backup]');

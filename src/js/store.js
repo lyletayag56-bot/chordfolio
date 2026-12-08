@@ -1,11 +1,13 @@
 // The library and the sets, kept in the viewer's private store when the page runs as a Claude artifact,
-// otherwise in this browser. Starter songs and sample sets ship with the page and are never written out:
+// otherwise in this browser, or, when the device has joined a shared library, in step with the other devices. Starter songs and sample sets ship with the page and are never written out:
 // what is saved for them is only what the viewer changed (a patch) or that they removed them (a tombstone).
 import { BUILTIN_SONGS, sampleSets } from './library.js';
 import { local, uid, cleanId } from './util.js';
 import { use, inArtifact } from './platform.js';
+import { PERSONAL_KEY as LOCAL_KEY, SHARED_KEY, savedShare, recordsFrom, saveShare, forgetShare } from './share.js';
+import { openVault } from './vault.js';
+import { createSync } from './sync.js';
 
-const LOCAL_KEY = 'chordfolio.library.v1';
 const PREFS_KEY = 'chordfolio.prefs.v1';
 
 export const PREF_DEFAULTS = {
@@ -33,6 +35,7 @@ const ERRORS = {
   revoked: 'The connection to your saved library was lost. Changes made now will not be saved.',
   resource_exhausted: 'Saving is busy. Your last change may not have been saved; try it again in a moment.',
   local: 'This browser would not save your changes (storage is full or blocked).',
+  too_large: 'One song is too long to share. It is kept on this device only; shorten it to share it.',
 };
 
 function sanitizeSong(raw) {
@@ -82,6 +85,8 @@ export function createStore({ today = new Date() } = {}) {
   const writing = { songs: new Set(), sets: new Set() };
   const state = { mode: 'starting', message: '', error: '', loading: true };
   let backend = null;
+  let share = null; // { name, stores, open, caught, pending, synced, ... } while a shared library is open
+  let leaveShare = null;
 
   const emit = what => {
     cache = {};
@@ -561,8 +566,100 @@ export function createStore({ today = new Date() } = {}) {
     );
   }
 
+  // A document from another device, made safe to keep.
+  function cleanDoc(kind, id, raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.deleted) return { id, deleted: true, updatedAt: Number(raw.updatedAt) || 0 };
+    if (kind === 'songs') {
+      const doc = { id, ...sanitizeSong(raw), updatedAt: Number(raw.updatedAt) || 0 };
+      if (!builtinSongs.has(id)) doc.createdAt = Number(raw.createdAt) || doc.updatedAt;
+      return doc;
+    }
+    return { id, ...sanitizeSet(raw), createdAt: Number(raw.createdAt) || 0, updatedAt: Number(raw.updatedAt) || 0 };
+  }
+
+  function useShared(saved) {
+    const records = recordsFrom(saved);
+    let engine = null;
+    let timer = null;
+    const flush = () => {
+      timer = null;
+      if (!saveShare(saved, records)) setState({ error: ERRORS.local });
+    };
+    const saveSoon = () => { if (!timer) timer = setTimeout(flush, 150); };
+    backend = {
+      kind: 'shared',
+      write(kind, id, get, done) {
+        const doc = get();
+        const r = records[kind].get(id) || { t: 0 };
+        r.d = doc ? clone(doc) : null; // null marks a removal, which the other devices must hear of too
+        r.dirty = true;
+        records[kind].set(id, r);
+        saveSoon();
+        if (engine) engine.touch();
+        if (done) done();
+      },
+    };
+    window.addEventListener('pagehide', () => { if (timer) { clearTimeout(timer); flush(); } });
+    // left, or joined to another library, in another tab
+    window.addEventListener('storage', e => { if (e.key === SHARED_KEY && (!e.newValue || !e.newValue.includes(saved.keys.pub))) location.reload(); });
+    ready.prefs = true;
+    for (const kind of ['songs', 'sets']) {
+      const entries = [];
+      for (const [id, r] of records[kind]) {
+        const doc = r.d && cleanDoc(kind, id, r.d);
+        if (doc) entries.push([id, doc]);
+      }
+      receive(kind, entries, true);
+    }
+    share = { name: saved.keys.name, stores: 0, open: 0, caught: 0, pending: 0, synced: false, offline: false, lastSync: 0, refused: '' };
+    setState({ mode: 'shared', loading: false, message: '' });
+
+    const fresh = new Set();
+    let freshTimer = null;
+    let stateTimer = null;
+    let latest = null;
+    openVault(saved.keys).then(vault => {
+      engine = createSync({
+        vault,
+        records,
+        save: saveSoon,
+        onRemote(kind, id, d) {
+          if (kind !== 'songs' && kind !== 'sets') return;
+          const doc = d && cleanDoc(kind, id, d);
+          if (doc) docs[kind].set(id, doc); else docs[kind].delete(id);
+          fresh.add(kind);
+          // a library arriving for the first time brings hundreds of these: tell the views once
+          if (!freshTimer) freshTimer = setTimeout(() => { freshTimer = null; for (const k of fresh) emit(k); fresh.clear(); }, 60);
+        },
+        onProblem(kind, id, code) { setState({ error: ERRORS[code] || 'A change could not be shared.' }); },
+        onState(st) {
+          latest = st;
+          if (!stateTimer) stateTimer = setTimeout(() => {
+            stateTimer = null;
+            const next = { name: saved.keys.name, ...latest };
+            const moved = ['open', 'caught', 'pending', 'synced', 'offline', 'refused'].some(k => next[k] !== share[k]);
+            share = next;
+            if (moved) emit('status');
+          }, 250);
+        },
+      });
+      engine.start();
+    }).catch(() => setState({ error: 'The shared library could not be opened in this browser.' }));
+
+    leaveShare = () => {
+      if (engine) engine.stop();
+      clearTimeout(timer);
+      forgetShare();
+    };
+  }
+
   async function start() {
-    if (!inArtifact) { useLocal(''); return; }
+    if (!inArtifact) {
+      const saved = savedShare();
+      if (saved) useShared(saved); else useLocal('');
+      return;
+    }
     setState({ mode: 'connecting', loading: true, message: 'Loading your library…' });
     const slow = setTimeout(() => {
       if (state.mode === 'connecting') setState({ message: 'Still reaching your saved library. Changes you make now will be saved once it answers.' });
@@ -580,7 +677,9 @@ export function createStore({ today = new Date() } = {}) {
   return {
     start,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    status: () => ({ ...state, ready: { ...ready } }),
+    status: () => ({ ...state, ready: { ...ready }, shared: share ? { ...share } : null }),
+    // Stops sharing on this device. The caller reloads the page, which opens the device's own library again.
+    leaveShared() { if (leaveShare) leaveShare(); },
     clearError() { if (state.error) setState({ error: '' }); },
     songs, song, sets, set, tags,
     prefs: () => prefs,

@@ -22,6 +22,10 @@ set lists for services, rehearsals and gigs.
   **Add to Chordfolio** button for the bookmarks bar, which sends the song from the page you have open.
   Pasting a chord sheet and opening ChordPro or text files (`.cho`, `.chordpro`, `.crd`, `.pro`, `.txt`) work
   everywhere. A sheet that names a capo ("Capo: 2nd fret") is read as the shapes played with it.
+- **Shared library.** On the website version, several devices can keep one library: your own phone and
+  computer, or a whole band. Start one in Settings with a name and a password, then join it from the other
+  devices with the same two. A song added, changed or removed on one device shows on the others within a second
+  or so, and each device keeps the whole library, so it works offline and catches up later.
 - **Editing.** ChordPro in a text box with a live preview, buttons to add sections and chords, and a draft kept if
   the page is closed.
 - **Your data.** On the open web everything is saved in the browser, and the page works offline once loaded. Save a
@@ -47,17 +51,39 @@ None of this works inside a Claude artifact, which is not allowed to reach other
 offers search links and pasting instead. Ultimate Guitar's terms do not allow automated fetching, and it can turn a
 relay away at any time; the browser button and pasting keep working when it does.
 
+## How a shared library is kept private
+
+A page on GitHub Pages has no server of its own, so the shared copy is held by public stores run by other people
+(Nostr relays: `nos.lol`, `relay.snort.social`, `relay.nostr.net`, `relay.damus.io`). They are treated as
+untrusted:
+
+- The name and password are stretched (PBKDF2, 600,000 rounds) into keys on the device. The password is never
+  sent or kept; a connected device keeps the keys in its browser storage until it leaves the library.
+- Every song and set is encrypted on the device (AES-256-GCM) before it is sent. A store sees one scrambled item
+  for each, a label that gives nothing away, and when it changed. It does not see titles, words or the name.
+- Every item is signed (BIP-340 Schnorr) with a key that comes from the password, and the stores keep one newest
+  item for each key and label, so a device without the password cannot change or remove anything.
+- Each device holds the whole library and sends a store whatever it lacks, so a store that loses data, or goes
+  away, is made good by the next device that connects.
+
+What this does not give: anyone who has the name and password can read and change everything, there is no way to
+take access back from one device short of starting a new library with a new password, and a forgotten password
+cannot be recovered. The newest change to a song wins when two devices change it at once. A device's own library
+is kept apart and comes back when it leaves the shared one.
+
 ## Files
 
 - `index.html` is the whole app as served on the web, built from `src/`. `sw.js` keeps an offline copy;
   `manifest.webmanifest` and the icons let a phone add it to the home screen.
 - `src/js/` holds the code as ES modules: `music.js` (keys, chords, transposing), `chordpro.js` (reading and
   writing ChordPro and chords-over-words text), `importtext.js`, `webimport.js` (reading search and song pages),
-  `relay.js` (fetching them), `search.js`, `library.js` (the starter songs and
+  `relay.js` (fetching them), `share.js`, `sync.js`, `vault.js` and `schnorr.js` (the shared library: joining,
+  keeping in step, encrypting, signing), `search.js`, `library.js` (the starter songs and
   sample sets), `store.js` (saving), `diagrams.js`, `render.js`, and `views/` for each screen. `src/app.css` is
   the stylesheet and `src/page.html` the page around them.
 - `relay/worker.js` is the relay described above. It is not part of the page; it is copied into Cloudflare.
 - `test/fixtures.mjs` holds made-up search and song pages in the shape the real sites use, for the tests.
+  `test/fakerelay.mjs` is a stand-in for a public store, so the tests never touch a real one.
 - `build.mjs` joins them into `index.html`, `sw.js`, `manifest.webmanifest` and `dist/artifact.html` (the same app
   as one self-contained page, for publishing as a Claude artifact).
 

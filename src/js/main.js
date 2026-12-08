@@ -2,7 +2,7 @@
 // #edit-<id>, #import, #prefs), keeps the header and status line, and hands store changes to the view.
 import { createStore } from './store.js';
 import { registerServiceWorker, prepareDownloads, inArtifact } from './platform.js';
-import { esc } from './util.js';
+import { esc, session } from './util.js';
 import { closePopover } from './ui.js';
 import { mountLibrary } from './views/songs.js';
 import { mountEditor } from './views/editor.js';
@@ -128,6 +128,11 @@ function renderStatus() {
   let cls = '';
   if (st.loading) { text = 'Loading…'; cls = 'busy'; }
   else if (st.mode === 'db') { text = 'Saved to your account'; cls = 'ok'; }
+  else if (st.mode === 'shared') {
+    const sh = st.shared || {};
+    text = `Shared: ${sh.name || ''}` + (sh.synced ? '' : sh.offline ? ' · offline' : ' · syncing…');
+    cls = sh.synced ? 'ok' : sh.offline ? 'warn' : 'busy';
+  }
   else if (st.mode === 'local') { text = inArtifact ? 'Saved in this browser only' : 'Saved in this browser'; cls = inArtifact ? 'warn' : 'ok'; }
   $status.className = 'status ' + cls;
   $status.textContent = text;
@@ -168,6 +173,9 @@ document.getElementById('skip').addEventListener('click', () => $view.focus());
 
 route(parse(location.hash.slice(1)));
 renderStatus();
+// said once, after the page reloads into or out of a shared library
+const note = session.get('chordfolio.note', '');
+if (note) { session.set('chordfolio.note', ''); setTimeout(() => toast(note, { ms: 6000 }), 300); }
 setTimeout(() => {
   store.start();
   prepareDownloads().then(() => { if (current.view && current.view.update) current.view.update('status'); });

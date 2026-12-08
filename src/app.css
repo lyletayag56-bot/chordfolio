@@ -443,3 +443,9 @@ body[data-route=play] .toast { bottom: 96px; }
   .ch, .keychip, .dg-name { color: #000; }
 }
 .wr-m span { white-space: nowrap; }
+.share .fld { max-width: 420px; margin: 10px 0; }
+.share .optset { margin-top: 6px; }
+.share .row-btns { align-items: center; margin-top: 6px; }
+.share-out.bad { color: var(--chord); font-weight: 700; }
+.share-name { font-size: 20px; margin-bottom: 2px; }
+.share-state { margin-top: 0; }
