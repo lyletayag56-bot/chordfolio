@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseChordPro, parseLyricLine, chordsOverLyricsToChordPro, detectFormat, extractMeta, buildChordPro,
+  toPlainText, sniffHeader, matchSectionHeader, chordsOf, lyricsText,
+} from '../src/js/chordpro.js';
+
+test('parseLyricLine splits chords and syllables', () => {
+  const l = parseLyricLine('A[G]mazing [G7]grace');
+  assert.deepEqual(l.segments, [
+    { chord: null, lyric: 'A' },
+    { chord: 'G', lyric: 'mazing ' },
+    { chord: 'G7', lyric: 'grace' },
+  ]);
+  assert.ok(l.hasChords && l.hasLyrics);
+  const only = parseLyricLine('[G]  [C]  [D]');
+  assert.ok(only.hasChords && !only.hasLyrics);
+  assert.deepEqual(parseLyricLine('[D]').segments, [{ chord: 'D', lyric: '' }]);
+});
+
+test('parseChordPro reads metadata, sections, comments and cues', () => {
+  const song = parseChordPro(`{title: Test Song}
+{artist: Someone}
+{key: G}
+# a comment that is not shown
+{start_of_verse: Verse 1}
+[G]Hello [C]world
+{end_of_verse}
+
+{soc}
+[D]Sing it
+{eoc}
+{c: Repeat twice}
+{chorus}
+[Bridge]
+[Em]Over the [C]hill
+{sot}
+e|---0---|
+{eot}`);
+  assert.equal(song.meta.title, 'Test Song');
+  assert.equal(song.meta.key, 'G');
+  const kinds = song.sections.map(s => [s.type, s.label]);
+  assert.deepEqual(kinds, [['verse', 'Verse 1'], ['chorus', null], ['none', null], ['bridge', 'Bridge'], ['tab', null]]);
+  assert.equal(song.sections[2].lines[0].type, 'comment');
+  assert.equal(song.sections[2].lines[1].type, 'cue');
+  assert.equal(song.sections[4].lines[0].text, 'e|---0---|');
+  assert.deepEqual(chordsOf(song), ['G', 'C', 'D', 'Em', 'C']);
+});
+
+test('section headers are recognised in many spellings', () => {
+  assert.equal(matchSectionHeader('Verse 1:'), 'Verse 1');
+  assert.equal(matchSectionHeader('[CHORUS]'), 'Chorus');
+  assert.equal(matchSectionHeader('Pre-Chorus'), 'Pre-chorus');
+  assert.equal(matchSectionHeader('Chorus x2'), 'Chorus ×2');
+  assert.equal(matchSectionHeader('(Bridge)'), 'Bridge');
+  assert.equal(matchSectionHeader('Verse of a song about rain'), null);
+  assert.equal(matchSectionHeader('[G]'), null);
+});
+
+test('chords over lyrics convert to ChordPro', () => {
+  const sheet = [
+    'Verse 1:',
+    ' G      G7         C         G',
+    'Amazing grace, how sweet the sound',
+    '     G       Em          D',
+    'That saved a wretch like me',
+    '',
+    'Chorus',
+    'C    G',
+    '',
+    'Intro: G  D  Em  C',
+  ].join('\n');
+  assert.equal(detectFormat(sheet), 'chords-over-lyrics');
+  const cp = chordsOverLyricsToChordPro(sheet);
+  assert.equal(cp, [
+    '{start_of_verse: Verse 1}',
+    'A[G]mazing [G7]grace, how [C]sweet the [G]sound',
+    'That [G]saved a [Em]wretch like [D]me',
+    '{end_of_verse}',
+    '',
+    '{start_of_chorus: Chorus}',
+    '[C]    [G]',
+    '{end_of_chorus}',
+    '',
+    '{start_of_verse: Intro}',
+    '[G]  [D]  [Em]  [C]',
+    '{end_of_verse}',
+  ].join('\n'));
+});
+
+test('chords beyond the end of a lyric line are kept', () => {
+  const cp = chordsOverLyricsToChordPro('G              D\nShort line');
+  assert.equal(cp, '[G]Short line     [D]');
+});
+
+test('detectFormat', () => {
+  assert.equal(detectFormat('{title: X}\n[G]la la'), 'chordpro');
+  assert.equal(detectFormat('[G]la la [C]la\n[D]la'), 'chordpro');
+  assert.equal(detectFormat('Just some words\nand more words'), 'plain');
+});
+
+test('extractMeta and buildChordPro round-trip', () => {
+  const { meta, body } = extractMeta('{title: Song}\n{key: D}\n{capo: 2}\n\n[D]Words');
+  assert.deepEqual(meta, { title: 'Song', key: 'D', capo: '2' });
+  assert.equal(body, '[D]Words');
+  const cho = buildChordPro({ title: 'Song', artist: 'Me', key: 'D', capo: 2, tags: ['Folk'], content: '[D]Words' });
+  assert.equal(cho, '{title: Song}\n{artist: Me}\n{key: D}\n{capo: 2}\n{tags: Folk}\n\n[D]Words\n');
+});
+
+test('toPlainText lines chords up over syllables', () => {
+  const parsed = parseChordPro('{start_of_chorus}\nA[G]mazing [G7]grace\n[C]   [D]\n{end_of_chorus}');
+  const txt = toPlainText(parsed, { mapChord: c => c });
+  assert.equal(txt, '[Chorus]\n G      G7\nAmazing grace\nC  D\n');
+  const nash = toPlainText(parsed, { mapChord: c => c.toLowerCase(), showChords: false });
+  assert.equal(nash, '[Chorus]\nAmazing grace\n');
+});
+
+test('sniffHeader takes a title block but never a first lyric line', () => {
+  const a = sniffHeader('Amazing Grace\nJohn Newton\n\nKey: G\nCapo 2\n\n[Verse 1]\nG\nAmazing grace');
+  assert.deepEqual(a.info, { title: 'Amazing Grace', artist: 'John Newton', key: 'G', capo: 2 });
+  assert.ok(a.body.startsWith('[Verse 1]'));
+  const b = sniffHeader('Red River Valley - Traditional\n\nD\nFrom this valley');
+  assert.deepEqual(b.info, { title: 'Red River Valley', artist: 'Traditional' });
+  const c = sniffHeader('From this valley they say you are going\nWe will miss your bright eyes and sweet smile\nFor they say');
+  assert.deepEqual(c.info, {});
+  assert.ok(c.body.startsWith('From this valley'));
+});
+
+test('lyricsText drops chords, directives and headers', () => {
+  assert.equal(lyricsText('{title: X}\nVerse 1:\nA[G]mazing grace\nG  C\nhow sweet'), 'Amazing grace\nhow sweet');
+});

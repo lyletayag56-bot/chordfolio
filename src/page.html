@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chordfolio</title>
+<meta name="claude:search" content="Chordfolio is a songbook for musicians: a library of chord charts you can search by title, artist or lyrics, transpose to any key, play with a capo, and view with guitar, ukulele or piano chord diagrams. Build set lists for services, rehearsals and gigs, each song in its own key, and play through them full screen with page-turner pedals. Paste chord sheets from the web or open ChordPro files. Like a digital chord binder or a lead-sheet app.">
+<!--HEAD-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Barlow+Condensed:wght@500;600;700&display=swap">
+<style>
+/*CSS*/
+</style>
+</head>
+<body>
+<button type="button" class="skip" id="skip">Skip to content</button>
+<header class="top">
+  <a class="brand" href="#songs" aria-label="Chordfolio: songs">
+    <svg class="logo" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="7.5" fill="#fff"/><g stroke="#9f1d1a" fill="none"><path d="M9.5 9.5v15M14 9.5v15M18.5 9.5v15M23 9.5v15" stroke-width="1.3"/><path d="M8.85 9.6h14.8" stroke-width="2.6"/><path d="M8.85 14.6h14.8M8.85 19.6h14.8M8.85 24.4h14.8" stroke-width="1"/></g><g fill="#9f1d1a"><circle cx="14" cy="12.2" r="2.3"/><circle cx="9.5" cy="17.1" r="2.3"/><circle cx="18.5" cy="17.1" r="2.3"/></g></svg>
+    <span class="brand-name">Chordfolio</span>
+  </a>
+  <nav class="nav" aria-label="Main">
+    <a href="#songs" data-tab="songs">Songs</a>
+    <a href="#sets" data-tab="sets">Sets</a>
+    <a href="#import" data-tab="import">Import</a>
+    <a href="#prefs" data-tab="prefs">Settings</a>
+  </nav>
+  <span id="status" class="status" role="status"></span>
+</header>
+<div id="banner" class="banner" role="status" hidden></div>
+<main id="view" tabindex="-1"><p class="boot">Opening your songbook…</p></main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<dialog id="dlg" aria-labelledby="dlg-title"></dialog>
+<script>
+/*JS*/
+</script>
+</body>
+</html>

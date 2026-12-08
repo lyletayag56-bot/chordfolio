@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+// A stand-in for the artifact runtime: window.claude.use('db' | 'user') and an in-memory document store.
+function fakeDb(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  const listeners = [];
+  const clone = v => JSON.parse(JSON.stringify(v));
+  const snapDoc = (path, fromCache = false) => ({
+    id: path.split('/').pop(), exists: data.has(path), data: () => (data.has(path) ? Object.freeze(clone(data.get(path))) : undefined),
+    metadata: { fromCache, hasPendingWrites: false },
+  });
+  const snapCol = (col, fromCache = false) => {
+    const docs = [...data.keys()].filter(p => p.startsWith(col + '/') && p.slice(col.length + 1).indexOf('/') < 0).sort().map(p => snapDoc(p, fromCache));
+    return { docs, size: docs.length, empty: !docs.length, metadata: { fromCache, hasPendingWrites: false }, docChanges: () => [] };
+  };
+  const notify = () => setTimeout(() => {
+    for (const l of listeners) l.next(l.col ? snapCol(l.col) : snapDoc(l.doc));
+  }, 1);
+  const writes = [];
+  const docRef = path => ({
+    path, id: path.split('/').pop(),
+    async set(body) { writes.push(['set', path]); data.set(path, clone(body)); notify(); },
+    async delete() { writes.push(['delete', path]); data.delete(path); notify(); },
+    async get() { return snapDoc(path); },
+    onSnapshot(next) { listeners.push({ doc: path, next }); setTimeout(() => next(snapDoc(path)), 5); return () => {}; },
+  });
+  return {
+    data, writes,
+    doc: docRef,
+    collection(col) {
+      return {
+        path: col,
+        doc: id => docRef(col + '/' + id),
+        onSnapshot(next) { listeners.push({ col, next }); setTimeout(() => next(snapCol(col)), 5); return () => {}; },
+      };
+    },
+  };
+}
+
+const memoryStorage = () => {
+  const m = new Map();
+  return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) };
+};
+
+const db = fakeDb({
+  // a starter song the viewer edited on another device
+  'data/users/u1/lists/songs/pd-clementine': { id: 'pd-clementine', notes: 'Slow last verse', updatedAt: 5 },
+});
+globalThis.window = {
+  claude: { use: async name => (name === 'db' ? db : name === 'user' ? { id: async () => 'u1' } : null) },
+  localStorage: memoryStorage(),
+  addEventListener() {},
+};
+
+const { createStore } = await import('../src/js/store.js');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const P = 'data/users/u1/lists/';
+
+test('starter songs and sample sets show before anything is saved', () => {
+  const store = createStore({ today: new Date(2026, 11, 8) });
+  assert.equal(store.songs().length, 25);
+  assert.equal(store.sets().length, 3);
+  assert.ok(store.song('pd-amazing-grace').builtin);
+});
+
+test('changes made while loading are applied on top of what is saved', async () => {
+  const store = createStore({ today: new Date(2026, 11, 8) });
+  store.start();
+  store.patchSong('pd-clementine', { transpose: 2 });
+  assert.equal(store.song('pd-clementine').transpose, 2, 'shown at once');
+  await wait(40);
+  const saved = db.data.get(P + 'songs/pd-clementine');
+  assert.equal(saved.notes, 'Slow last verse', 'the earlier edit survives');
+  assert.equal(saved.transpose, 2);
+  assert.equal(store.song('pd-clementine').notes, 'Slow last verse');
+  assert.equal(store.status().mode, 'db');
+  assert.equal(store.status().loading, false);
+
+  // back to the original key: the patch keeps only the notes
+  store.patchSong('pd-clementine', { transpose: 0 });
+  await wait(20);
+  assert.deepEqual(Object.keys(db.data.get(P + 'songs/pd-clementine')).sort(), ['id', 'notes', 'updatedAt']);
+
+  // a starter song with no changes left has no document at all
+  store.patchSong('pd-amazing-grace', { capo: 3 });
+  await wait(20);
+  assert.equal(db.data.get(P + 'songs/pd-amazing-grace').capo, 3);
+  store.patchSong('pd-amazing-grace', { capo: 0 });
+  await wait(20);
+  assert.ok(!db.data.has(P + 'songs/pd-amazing-grace'));
+
+  // own songs: create, delete, undo
+  const id = store.saveSong({ title: 'Morning Song', artist: 'Me', key: 'D', content: '[D]Hello [G]morning', tags: ['Mine'] });
+  assert.match(id, /^morning-song-[a-z0-9]{4}$/);
+  await wait(20);
+  const doc = db.data.get(P + 'songs/' + id);
+  assert.equal(doc.title, 'Morning Song');
+  assert.deepEqual(doc.tags, ['Mine']);
+  assert.ok(doc.createdAt > 0);
+  assert.equal(store.songs().length, 26);
+  const undo = store.deleteSong(id);
+  await wait(20);
+  assert.ok(!db.data.has(P + 'songs/' + id));
+  assert.equal(store.songs().length, 25);
+  undo();
+  await wait(20);
+  assert.equal(db.data.get(P + 'songs/' + id).title, 'Morning Song');
+
+  // removing a starter song leaves a tombstone; restoring brings it back
+  store.deleteSong('pd-jingle-bells');
+  await wait(20);
+  assert.deepEqual(Object.keys(db.data.get(P + 'songs/pd-jingle-bells')).sort(), ['deleted', 'id', 'updatedAt']);
+  assert.equal(store.song('pd-jingle-bells'), null);
+  assert.equal(store.hiddenStarters(), 1);
+  store.restoreStarters();
+  await wait(20);
+  assert.ok(store.song('pd-jingle-bells'));
+  assert.ok(!db.data.has(P + 'songs/pd-jingle-bells'));
+
+  // sets: an edited sample set is saved whole; a new set gets its own document
+  const sunday = store.set('sample-sunday');
+  store.patchSet('sample-sunday', { items: sunday.items.slice().reverse() });
+  await wait(20);
+  const savedSet = db.data.get(P + 'sets/sample-sunday');
+  assert.equal(savedSet.items[0].songId, 'pd-doxology');
+  assert.equal(savedSet.name, 'Sunday morning');
+  const setId = store.saveSet({ name: 'Rehearsal', date: '2026-12-10', items: [{ songId: id }, { songId: 'pd-silent-night', key: 'A' }] });
+  await wait(20);
+  assert.equal(db.data.get(P + 'sets/' + setId).items.length, 2);
+  assert.equal(store.set(setId).items[1].key, 'A');
+
+  // a burst of changes to one song is written one at a time, the last one winning
+  for (let t = 1; t <= 5; t++) store.patchSong(id, { transpose: t });
+  await wait(40);
+  assert.equal(db.data.get(P + 'songs/' + id).transpose, 5);
+
+  // backup round trip into a fresh browser-only store
+  const backup = store.exportBackup();
+  window.claude = undefined;
+  const other = createStore({ today: new Date(2026, 11, 8) });
+  const counts = other.importBackup(JSON.parse(JSON.stringify(backup)));
+  assert.ok(counts.songs >= 2 && counts.sets >= 2);
+  assert.equal(other.song(id).title, 'Morning Song');
+  assert.equal(other.song('pd-clementine').notes, 'Slow last verse');
+  assert.equal(other.set(setId).name, 'Rehearsal');
+});

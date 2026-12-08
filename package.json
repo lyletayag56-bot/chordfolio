@@ -1,0 +1,11 @@
+{
+  "name": "chordfolio",
+  "private": true,
+  "type": "module",
+  "description": "Chord charts and set lists in the browser.",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "smoke": "node test/smoke.mjs"
+  }
+}

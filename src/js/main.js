@@ -1,0 +1,154 @@
+// The app shell: routes on the URL fragment (#songs, #song-<id>, #sets, #set-<id>, #play-<id>, #new,
+// #edit-<id>, #import, #prefs), keeps the header and status line, and hands store changes to the view.
+import { createStore } from './store.js';
+import { registerServiceWorker, prepareDownloads, inArtifact } from './platform.js';
+import { esc } from './util.js';
+import { closePopover } from './ui.js';
+import { mountLibrary } from './views/songs.js';
+import { mountEditor } from './views/editor.js';
+import { mountImport } from './views/importer.js';
+import { mountSets, mountSet } from './views/sets.js';
+import { mountPlay } from './views/play.js';
+import { mountPrefs } from './views/prefs.js';
+
+const store = createStore();
+const $view = document.getElementById('view');
+const $status = document.getElementById('status');
+const $banner = document.getElementById('banner');
+const wideQuery = window.matchMedia('(min-width: 1000px)');
+
+let draft = null;
+const ctx = {
+  store,
+  view: { lyricsOnly: false },
+  playIndex: null,
+  wide: () => wideQuery.matches,
+  navigate(hash) {
+    if (location.hash.slice(1) === hash) route(parse(hash), true);
+    else location.hash = hash;
+  },
+  setDraft(song) { draft = song; },
+  takeDraft() { const d = draft; draft = null; return d; },
+};
+
+function parse(hash) {
+  let h = hash;
+  try { h = decodeURIComponent(hash); } catch { /* keep as is */ }
+  const m = /^(song|edit|set|play)-([a-z0-9][a-z0-9-]*)$/.exec(h);
+  if (m) return { name: m[1], id: m[2] };
+  if (['new', 'import', 'sets', 'prefs', 'songs'].includes(h)) return { name: h };
+  return { name: 'songs' };
+}
+
+const TAB = { songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', sets: 'sets', set: 'sets', play: 'sets', prefs: 'prefs' };
+const TITLE = { songs: 'Songs', import: 'Import', sets: 'Sets', prefs: 'Settings', new: 'New song' };
+
+let current = { name: null, id: null, view: null, hash: '' };
+
+function mountFor(r) {
+  switch (r.name) {
+    case 'songs':
+    case 'song': return mountLibrary($view, ctx);
+    case 'edit': return mountEditor($view, ctx, r.id);
+    case 'new': return mountEditor($view, ctx, null);
+    case 'import': return mountImport($view, ctx);
+    case 'sets': return mountSets($view, ctx);
+    case 'set': return mountSet($view, ctx, r.id);
+    case 'play': return mountPlay($view, ctx, r.id);
+    case 'prefs': return mountPrefs($view, ctx);
+    default: return mountLibrary($view, ctx);
+  }
+}
+
+function route(r, force = false) {
+  closePopover();
+  const libraryRoute = n => n === 'songs' || n === 'song';
+  const sameLibrary = libraryRoute(r.name) && libraryRoute(current.name) && current.view && !force;
+  if (!sameLibrary) {
+    if (current.view && current.view.destroy) current.view.destroy();
+    $view.innerHTML = '';
+    current.view = mountFor(r);
+    if (!libraryRoute(r.name)) window.scrollTo(0, 0);
+  }
+  current.name = r.name;
+  current.id = r.id || null;
+  current.hash = location.hash;
+  if (current.view && current.view.route) current.view.route(r);
+  document.body.dataset.route = r.name;
+  for (const a of document.querySelectorAll('.nav a')) {
+    const on = a.dataset.tab === TAB[r.name];
+    a.classList.toggle('on', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+  const song = (r.name === 'song' || r.name === 'edit') && store.song(r.id);
+  const set = (r.name === 'set' || r.name === 'play') && store.set(r.id);
+  document.title = (song ? song.title + ' · ' : set ? set.name + ' · ' : TITLE[r.name] && r.name !== 'songs' ? TITLE[r.name] + ' · ' : '') + 'Chordfolio';
+}
+
+let ignoreNext = false;
+window.addEventListener('hashchange', async () => {
+  if (ignoreNext) { ignoreNext = false; return; }
+  const next = parse(location.hash.slice(1));
+  if (current.view && current.view.canLeave) {
+    const target = location.hash;
+    const ok = await current.view.canLeave();
+    if (!ok) {
+      if (location.hash !== current.hash) { ignoreNext = true; location.hash = current.hash; }
+      return;
+    }
+    if (location.hash !== target) return;
+  }
+  route(next);
+});
+
+function renderStatus() {
+  const st = store.status();
+  let text = '';
+  let cls = '';
+  if (st.loading) { text = 'Loading…'; cls = 'busy'; }
+  else if (st.mode === 'db') { text = 'Saved to your account'; cls = 'ok'; }
+  else if (st.mode === 'local') { text = inArtifact ? 'Saved in this browser only' : 'Saved in this browser'; cls = inArtifact ? 'warn' : 'ok'; }
+  $status.className = 'status ' + cls;
+  $status.textContent = text;
+  $status.title = text;
+  const note = st.error || (st.mode === 'local' && inArtifact ? st.message : '') || (st.loading && st.message !== 'Loading your library…' ? st.message : '');
+  if (note) {
+    $banner.hidden = false;
+    $banner.innerHTML = `<p>${esc(note)}</p>${st.error ? '<button type="button" class="btn small ghost" data-act="dismiss">Dismiss</button>' : ''}`;
+  } else {
+    $banner.hidden = true;
+    $banner.innerHTML = '';
+  }
+}
+$banner.addEventListener('click', e => { if (e.target.closest('[data-act=dismiss]')) store.clearError(); });
+
+store.subscribe(what => {
+  if (what === 'status') renderStatus();
+  if (current.view && current.view.update) current.view.update(what);
+  if (what === 'songs' || what === 'sets') {
+    const r = parse(location.hash.slice(1));
+    const song = (r.name === 'song' || r.name === 'edit') && store.song(r.id);
+    const set = (r.name === 'set' || r.name === 'play') && store.set(r.id);
+    if (song || set) document.title = (song ? song.title : set.name) + ' · Chordfolio';
+  }
+});
+
+wideQuery.addEventListener('change', () => { if (current.view && current.view.resize) current.view.resize(); });
+
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && !e.target.closest('input, textarea, select, [contenteditable]') && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    if (current.view && current.view.focusSearch) current.view.focusSearch();
+    else { location.hash = 'songs'; setTimeout(() => current.view && current.view.focusSearch && current.view.focusSearch(), 0); }
+  }
+});
+
+document.getElementById('skip').addEventListener('click', () => $view.focus());
+
+route(parse(location.hash.slice(1)));
+renderStatus();
+setTimeout(() => {
+  store.start();
+  prepareDownloads().then(() => { if (current.view && current.view.update) current.view.update('status'); });
+}, 0);
+registerServiceWorker();

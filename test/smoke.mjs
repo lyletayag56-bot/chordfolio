@@ -1,0 +1,345 @@
+// Opens the built page in Chromium and walks through it: library search, a song (transpose, capo, chord
+// diagrams), the editor, import from pasted text, sets, play mode and settings, on a desktop and a phone,
+// then once more as a Claude artifact with an in-memory store standing in for the viewer's database.
+//   node test/smoke.mjs [folder for screenshots]
+// Needs Playwright (require('playwright')) and a build (node build.mjs).
+import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
+import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { join, dirname, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+const require = createRequire(import.meta.url);
+const { chromium, devices } = require('playwright');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const shots = process.argv[2] || null;
+if (shots) mkdirSync(shots, { recursive: true });
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const server = createServer((req, res) => {
+  const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
+  if (!file.startsWith(root) || !existsSync(file)) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
+  res.end(readFileSync(file));
+});
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}/`;
+
+const browser = await chromium.launch();
+const problems = [];
+let step = '';
+async function open(options = {}, init) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, ...options });
+  // fonts come from the web: SMOKE_OFFLINE=1 walks through without them
+  if (process.env.SMOKE_OFFLINE) await context.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
+  if (init) await context.addInitScript(init);
+  const page = await context.newPage();
+  page.on('console', m => { if (m.type() === 'error' && !/net::ERR_FAILED|ERR_BLOCKED/.test(m.text())) problems.push(`[${step}] console: ${m.text()}`); });
+  page.on('pageerror', e => problems.push(`[${step}] page error: ${e.message}`));
+  return { context, page };
+}
+const shot = async (page, name, full = false) => {
+  if (!shots) return;
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: join(shots, name + '.png'), fullPage: full });
+};
+// Lyrics in a chart line must sit at the foot of their segment, so a line's words share one baseline.
+const misaligned = page => page.evaluate(() => [...document.querySelectorAll('.ln.wc .sg')].filter(sg => {
+  const ly = sg.querySelector('.ly');
+  return ly && Math.abs(ly.getBoundingClientRect().bottom - sg.getBoundingClientRect().bottom) > 1.5;
+}).length);
+const go = async (page, hash) => { await page.evaluate(h => { location.hash = h; }, hash); await page.waitForTimeout(120); };
+
+// ---- desktop -------------------------------------------------------------------------------
+{
+  step = 'desktop library';
+  const { context, page } = await open();
+  await page.goto(base + '#songs');
+  await page.waitForSelector('.rows li');
+  const count = await page.locator('.rows li').count();
+  assert.ok(count >= 25, `library lists the starter songs (${count})`);
+  assert.match(await page.locator('#status').textContent(), /Saved in this browser/);
+  await shot(page, 'desktop-library');
+
+  step = 'search';
+  await page.fill('#lib-q', 'grace');
+  await page.waitForTimeout(250);
+  assert.match(await page.locator('.rows li').first().textContent(), /Amazing Grace/);
+  await page.fill('#lib-q', 'sweet chariot');
+  await page.waitForTimeout(250);
+  assert.match(await page.locator('.rows li').first().textContent(), /Swing Low/);
+  await page.fill('#lib-q', 'tis grace hath brought');
+  await page.waitForTimeout(250);
+  assert.match(await page.locator('.rows li').first().textContent(), /Amazing Grace/, 'lyrics search');
+  await shot(page, 'desktop-search');
+
+  step = 'song';
+  await page.locator('.rows li a').first().click();
+  await page.waitForSelector('.song .chart .sec');
+  assert.match(page.url(), /#song-pd-amazing-grace$/);
+  assert.match(await page.locator('.keychip').textContent(), /Key of G/);
+  await shot(page, 'desktop-song');
+  assert.equal(await misaligned(page), 0, 'song chart lines line up');
+  await page.click('.song [data-act=up]');
+  assert.match(await page.locator('.keychip').textContent(), /Key of Ab/);
+  await page.click('.song [data-act=up]');
+  assert.match(await page.locator('.keychip').textContent(), /Key of A\b/);
+  const firstChord = await page.locator('.chart b.ch[data-chord]').first().getAttribute('data-chord');
+  assert.equal(firstChord, 'A', 'chart follows the key');
+  await page.click('.song [data-act=capo-up]');
+  await page.click('.song [data-act=capo-up]');
+  assert.equal(await page.locator('.chart b.ch[data-chord]').first().getAttribute('data-chord'), 'G', 'capo 2 shows G shapes');
+  await shot(page, 'desktop-song-capo');
+  step = 'chord popover';
+  await page.locator('.chart b.ch[data-chord]').nth(1).click();
+  await page.waitForSelector('.chord-pop svg');
+  await shot(page, 'desktop-chord-pop');
+  await page.click('.chord-pop [data-inst=piano]');
+  await page.waitForSelector('.chord-pop .pk-w');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.chord-pop').count(), 0);
+  step = 'numbers';
+  await page.click('.song [data-act=numbers]');
+  assert.equal(await page.locator('.chart b.ch[data-chord]').first().getAttribute('data-chord'), '1');
+  await page.click('.song [data-act=numbers]');
+  await page.click('.song [data-act=lyrics]');
+  assert.equal(await page.locator('.chart b.ch').count(), 0, 'lyrics only hides chords');
+  await page.click('.song [data-act=lyrics]');
+  step = 'reload keeps key';
+  await page.reload();
+  await page.waitForSelector('.song .chart .sec');
+  assert.match(await page.locator('.keychip').textContent(), /Key of A\b/, 'transpose saved with the song');
+
+  step = 'song menu';
+  await page.click('.song [data-act=more]');
+  await page.click('.menu [data-pick=copy-cho]');
+  await page.waitForTimeout(300);
+  if (await page.locator('#dlg[open]').count()) {
+    assert.match(await page.inputValue("#dlg textarea"), /\{capo: 2\}[\s\S]*A\[A\]mazing \[A7\]grace/, "ChordPro at concert pitch, with its capo");
+    await page.click('#dlg .btn.primary');
+  } else {
+    assert.match(await page.locator('#toast').textContent(), /copied/);
+  }
+  step = 'delete and undo';
+  await page.click('.song [data-act=more]');
+  await page.click('.menu [data-pick=delete]');
+  await page.click('#dlg .btn.danger');
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('.rows a[href="#song-pd-amazing-grace"]').count(), 0, 'deleted');
+  await page.click('#toast .tbtn');
+  await page.waitForSelector('.song .chart .sec');
+  assert.match(page.url(), /#song-pd-amazing-grace$/, 'undo brings it back');
+  assert.match(await page.locator('.keychip').textContent(), /Key of A\b/, 'with its key');
+
+  step = 'editor';
+  await go(page, 'new');
+  await page.waitForSelector('#ed-content');
+  await page.fill('input[name=title]', 'Test Song');
+  await page.fill('input[name=artist]', 'The Testers');
+  await page.fill('#ed-content', 'G        C       G\nHello there my old friend\n     D          G\nHow have you been today\n');
+  await page.waitForTimeout(400);
+  const conv = page.locator('[data-act=convert]');
+  if (await conv.isVisible()) await conv.click();
+  await page.waitForTimeout(200);
+  assert.match(await page.inputValue('#ed-content'), /\[G\]Hello/);
+  await shot(page, 'desktop-editor');
+  assert.equal(await misaligned(page), 0, 'every lyric sits on its line, under its chord');
+  await page.click('[data-act=save]');
+  await page.waitForSelector('.song .chart .sec');
+  assert.match(await page.locator('.song-t').textContent(), /Test Song/);
+  assert.match(page.url(), /#song-test-song-[a-z0-9]{4}$/);
+
+  step = 'import';
+  await go(page, 'import');
+  await page.waitForSelector('#paste-text');
+  await page.fill('#paste-text', 'Down by the River\nJane Doe\n\n[Verse 1]\nEm         C\nWalking down by the river\nG             D\nWatching the water go\n\n[Chorus]\nC        G\nDown by the river\n');
+  await page.waitForTimeout(500);
+  await shot(page, 'desktop-import');
+  await page.locator('button[data-act=save]').click();
+  await page.waitForSelector('.song .chart .sec');
+  assert.match(await page.locator('.song-t').textContent(), /Down by the River/);
+  assert.ok(await page.locator('.sec.chorus').count() >= 1, 'chorus section found');
+
+  step = 'file import';
+  await go(page, 'import');
+  await page.setInputFiles('#files', [
+    { name: 'one.cho', mimeType: 'text/plain', buffer: Buffer.from('{title: File Song One}\n{artist: A. Writer}\n{key: A}\n[A]One line of [E]zebra words\n') },
+    { name: 'two.txt', mimeType: 'text/plain', buffer: Buffer.from('File Song Two\n\nC       G\nSecond zebra words\n') },
+  ]);
+  await page.waitForTimeout(400);
+  await go(page, 'songs');
+  await page.fill('#lib-q', 'zebra');
+  await page.waitForTimeout(250);
+  assert.equal(await page.locator('.rows li').count(), 2, 'both files imported');
+  await page.fill('#lib-q', '');
+
+  step = 'sets';
+  await go(page, 'sets');
+  await page.waitForSelector('.set-card, .sets');
+  await shot(page, 'desktop-sets');
+  await page.locator('a[href="#set-sample-sunday"]').first().click();
+  await page.waitForSelector('ol.items li.it');
+  const before = await page.locator('ol.items li.it').count();
+  await page.click('[data-act=add]');
+  await page.waitForSelector('#add-q');
+  await page.fill('#add-q', 'river');
+  await page.waitForTimeout(250);
+  await page.locator('[data-add]').first().click();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('ol.items li.it').count(), before + 1, 'song added to set');
+  const firstTitle = await page.locator('ol.items li.it .it-t').first().textContent();
+  await page.locator('ol.items li.it').first().locator('[data-move="1"]').click();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('ol.items li.it .it-t').nth(1).textContent(), firstTitle, 'moved down');
+  await page.locator('ol.items li.it').nth(1).locator('[data-move="-1"]').click();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('ol.items li.it .it-t').first().textContent(), firstTitle, 'moved back up');
+  const keySel = page.locator('ol.items li.it select').first();
+  const opts = await keySel.locator('option').allTextContents();
+  await keySel.selectOption({ index: 3 });
+  await page.waitForTimeout(150);
+  await shot(page, 'desktop-set');
+  step = 'play';
+  await page.locator('a.it-main').first().click();
+  await page.waitForSelector('.play-song .chart');
+  const k1 = await page.locator('.play-top').textContent();
+  await shot(page, 'desktop-play');
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(200);
+  const k2 = await page.locator('.play-song').textContent();
+  assert.notEqual(k1, k2);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  assert.match(page.url(), /#set-sample-sunday$/);
+  void opts;
+
+  step = 'prefs';
+  await go(page, 'prefs');
+  await page.waitForSelector('input[name=instrument]');
+  await page.check('input[name=instrument][value=ukulele]');
+  await shot(page, 'desktop-prefs', true);
+  await go(page, 'song-pd-silent-night');
+  await page.waitForSelector('.song .chart .sec');
+  await shot(page, 'desktop-song-uke');
+  await context.close();
+}
+
+// ---- dark, 720 px ----------------------------------------------------------------------------
+{
+  step = 'dark 720';
+  const { context, page } = await open({ viewport: { width: 720, height: 900 }, colorScheme: 'dark' });
+  await page.goto(base + '#song-pd-it-is-well');
+  await page.waitForSelector('.song .chart .sec');
+  await shot(page, 'tablet-dark-song');
+  await go(page, 'songs');
+  await page.waitForSelector('.rows li');
+  await shot(page, 'tablet-dark-library');
+  await context.close();
+}
+
+// ---- phone ---------------------------------------------------------------------------------
+{
+  step = 'phone';
+  const { context, page } = await open({ ...devices['iPhone 13'] });
+  await page.goto(base);
+  await page.waitForSelector('.rows li');
+  await shot(page, 'phone-library');
+  await page.locator('.rows li a').nth(2).click();
+  await page.waitForSelector('.song .chart .sec');
+  await shot(page, 'phone-song');
+  await shot(page, 'phone-song-full', true);
+  step = 'autoscroll';
+  await page.click('.song [data-act=scroll]');
+  await page.waitForTimeout(900);
+  assert.ok(await page.evaluate(() => window.scrollY) > 5, 'auto-scroll moves the page');
+  await page.click('.song [data-act=scroll]');
+  const stopped = await page.evaluate(() => window.scrollY);
+  await page.waitForTimeout(400);
+  assert.equal(await page.evaluate(() => window.scrollY), stopped, 'and stops');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await go(page, 'set-sample-campfire');
+  await page.waitForSelector('ol.items li.it');
+  await shot(page, 'phone-set');
+  await page.locator('a.it-main').first().click();
+  await page.waitForSelector('.play-song .chart');
+  await shot(page, 'phone-play');
+  assert.equal(await misaligned(page), 0, 'phone chart lines line up');
+  await go(page, 'import');
+  await page.waitForSelector('#paste-text');
+  await shot(page, 'phone-import');
+  await go(page, 'new');
+  await page.waitForSelector('#ed-content');
+  await shot(page, 'phone-editor');
+  await context.close();
+}
+
+// ---- as an artifact ------------------------------------------------------------------------
+{
+  step = 'artifact';
+  const fakeClaude = () => {
+    const docs = new Map();
+    const subs = new Set();
+    const snapOf = path => ({ id: path.split('/').pop(), exists: docs.has(path), data: () => (docs.has(path) ? Object.freeze(JSON.parse(JSON.stringify(docs.get(path)))) : undefined), metadata: { fromCache: false } });
+    const notify = () => { for (const s of subs) s(); };
+    const db = Object.freeze({
+      collection: path => Object.freeze({
+        doc: id => db.doc(path + '/' + id),
+        onSnapshot(next) {
+          const fire = () => next({ docs: [...docs.keys()].filter(k => k.startsWith(path + '/') && k.split('/').length === path.split('/').length + 1).map(snapOf), metadata: { fromCache: false } });
+          subs.add(fire);
+          setTimeout(fire, 50);
+          return () => subs.delete(fire);
+        },
+      }),
+      doc: path => Object.freeze({
+        async set(v) { window.__writes = (window.__writes || 0) + 1; docs.set(path, JSON.parse(JSON.stringify(v))); setTimeout(notify, 10); },
+        async delete() { docs.delete(path); setTimeout(notify, 10); },
+        async get() { return snapOf(path); },
+        onSnapshot(next) { const fire = () => next(snapOf(path)); subs.add(fire); setTimeout(fire, 50); return () => subs.delete(fire); },
+      }),
+    });
+    window.__docs = docs;
+    const user = Object.freeze({ id: async () => 'u123', me: async () => ({ id: 'u123' }) });
+    const downloads = Object.freeze({ save: async ({ filename }) => { window.__saved = filename; return { status: 'saved' }; } });
+    window.claude = Object.freeze({ use: async name => ({ db, user, downloads })[name] || null });
+  };
+  const { context, page } = await open({}, fakeClaude);
+  await page.goto(base + 'dist/artifact.html#songs');
+  await page.waitForSelector('.rows li');
+  await page.waitForFunction(() => /account/.test(document.getElementById('status').textContent));
+  assert.equal(await page.evaluate(() => window.__writes || 0), 0, 'nothing written on load');
+  await go(page, 'song-pd-doxology');
+  await page.waitForSelector('.song .chart .sec');
+  await page.click('.song [data-act=up]');
+  await page.waitForTimeout(300);
+  const saved = await page.evaluate(() => [...window.__docs.entries()]);
+  assert.deepEqual(saved.map(([k]) => k), ['data/users/u123/lists/songs/pd-doxology']);
+  assert.equal(saved[0][1].transpose, 1);
+  assert.equal(Object.keys(saved[0][1]).sort().join(), 'id,transpose,updatedAt', 'a starter song saves only what changed');
+  await page.click('.song [data-act=more]');
+  await page.waitForSelector('.menu');
+  const labels = await page.locator('.menu [role=menuitem]').allTextContents();
+  assert.ok(!labels.some(l => /print/i.test(l)), 'no print in the artifact');
+  assert.ok(labels.some(l => /chordpro\.txt|ChordPro file/i.test(l)), labels.join(' | '));
+  await shot(page, 'artifact-menu');
+  await page.keyboard.press('Escape');
+  step = 'artifact prefs';
+  await go(page, 'prefs');
+  await page.waitForSelector('input[name=instrument]');
+  await page.check('input[name=instrument][value=piano]');
+  await page.waitForFunction(() => window.__docs.get('data/users/u123/prefs')?.instrument === 'piano', null, { timeout: 3000 });
+  await page.click('[data-act=backup]');
+  await page.waitForFunction(() => /\.json$/.test(window.__saved || ''), null, { timeout: 3000 });
+  await context.close();
+}
+
+await browser.close();
+server.close();
+if (problems.length) {
+  console.log(problems.join('\n'));
+  process.exitCode = 1;
+} else {
+  console.log('smoke: all steps passed');
+}
