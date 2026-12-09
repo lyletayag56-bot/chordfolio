@@ -29,6 +29,8 @@ set lists for services, rehearsals and gigs.
   computer, or a whole band. Start one in Settings with a name and a password, then join it from the other
   devices with the same two. A song added, changed or removed on one device shows on the others within a second
   or so, and each device keeps the whole library, so it works offline and catches up later.
+- **Light and dark.** The page follows the device until you press the sun or moon at the top right, which
+  switches between light and dark. The choice is kept on that device; Settings can hand it back to the device.
 - **Editing.** ChordPro in a text box with a live preview, buttons to add sections and chords, and a draft kept if
   the page is closed.
 - **Your data.** On the open web everything is saved in the browser, and the page works offline once loaded. Save a
@@ -115,7 +117,7 @@ Reading a sound file for its chords works inside a Claude artifact too. Listenin
   writing ChordPro and chords-over-words text), `importtext.js`, `webimport.js` (reading search and song pages),
   `relay.js` (fetching them), `share.js`, `sync.js`, `vault.js` and `schnorr.js` (the shared library: joining,
   keeping in step, encrypting, signing), `hear.js`, `sound.js`, `hearchart.js` and `words.js` (chords and words from a
-  recording), `search.js`, `library.js` (the starter songs and
+  recording), `theme.js` (light and dark), `search.js`, `library.js` (the starter songs and
   sample sets), `store.js` (saving), `diagrams.js`, `render.js`, and `views/` for each screen. `src/app.css` is
   the stylesheet and `src/page.html` the page around them.
 - `relay/worker.js` is the relay described above. It is not part of the page; it is copied into Cloudflare.

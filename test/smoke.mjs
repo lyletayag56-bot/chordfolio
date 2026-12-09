@@ -437,6 +437,68 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await context.close();
 }
 
+// ---- light and dark ------------------------------------------------------------------------------
+{
+  step = 'light and dark switch';
+  const bg = page => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const LIGHT = 'rgb(255, 255, 255)', DARK = 'rgb(19, 17, 16)';
+  // a device set to light: the page starts light, and the switch offers dark
+  const { context, page } = await open({ colorScheme: 'light' });
+  await page.goto(base + '#songs');
+  await page.waitForSelector('.rows li');
+  assert.equal(await bg(page), LIGHT);
+  assert.equal(await page.getAttribute('#theme', 'aria-label'), 'Switch to dark mode');
+  await page.click('#theme');
+  assert.equal(await bg(page), DARK);
+  assert.equal(await page.getAttribute('#theme', 'aria-label'), 'Switch to light mode');
+  await shot(page, 'desktop-dark-by-switch');
+  // it is still dark after the page is opened again, from its very first paint
+  await page.reload();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  await page.waitForSelector('.rows li');
+  assert.equal(await bg(page), DARK);
+  // Settings shows the choice, follows the switch, and can hand it back to the device
+  await go(page, 'prefs');
+  await page.waitForSelector('input[name=theme]');
+  assert.equal(await page.$eval('input[name=theme]:checked', e => e.value), 'dark');
+  await page.click('#theme');
+  assert.equal(await page.$eval('input[name=theme]:checked', e => e.value), 'light');
+  assert.equal(await bg(page), LIGHT);
+  await page.check('input[name=theme][value=dark]');
+  assert.equal(await bg(page), DARK);
+  await page.check('input[name=theme][value=auto]');
+  assert.equal(await bg(page), LIGHT);
+  assert.equal(await page.evaluate(() => localStorage.getItem('chordfolio.theme')), null);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  assert.equal(await bg(page), DARK);
+  await page.waitForFunction(() => document.getElementById('theme').getAttribute('aria-label') === 'Switch to light mode', null, { timeout: 3000 });
+  // on a device set to dark, the switch gives light
+  await page.click('#theme');
+  assert.equal(await bg(page), LIGHT);
+  await shot(page, 'desktop-light-by-switch');
+  // paper stays light
+  await page.check('input[name=theme][value=dark]');
+  await page.emulateMedia({ media: 'print' });
+  assert.equal(await bg(page), LIGHT);
+  await context.close();
+}
+{
+  step = 'light and dark switch on a phone';
+  for (const width of [390, 375, 360, 320]) {
+    const { context, page } = await open({ ...devices['iPhone 13'], viewport: { width, height: 700 } });
+    await page.goto(base + '#songs');
+    await page.waitForSelector('.rows li, .lib');
+    const box = await page.locator('#theme').boundingBox();
+    const top = await page.locator('.top').boundingBox();
+    assert.ok(box.x + box.width <= width && top.height < 70, `the switch fits the header at ${width}px (header ${top.height}px tall)`);
+    await page.click('#theme');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+    if (width === 390) await shot(page, 'phone-dark-by-switch');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'nothing wider than the phone');
+    await context.close();
+  }
+}
+
 // ---- dark, 720 px ----------------------------------------------------------------------------
 {
   step = 'dark 720';

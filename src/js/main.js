@@ -12,6 +12,7 @@ import { mountPlay } from './views/play.js';
 import { mountPrefs } from './views/prefs.js';
 import { receiveSentSong, addWebSong } from './views/webfind.js';
 import { toast } from './ui.js';
+import { startTheme, toggleTheme, themeShown, watchTheme } from './theme.js';
 
 const store = createStore();
 const $view = document.getElementById('view');
@@ -170,6 +171,19 @@ document.addEventListener('keydown', e => {
 });
 
 document.getElementById('skip').addEventListener('click', () => $view.focus());
+
+// the light and dark switch in the header
+const $theme = document.getElementById('theme');
+function renderTheme() {
+  const to = themeShown() === 'dark' ? 'light' : 'dark';
+  $theme.dataset.to = to;
+  $theme.title = `Switch to ${to} mode`;
+  $theme.setAttribute('aria-label', $theme.title);
+}
+startTheme();
+renderTheme();
+watchTheme(renderTheme);
+$theme.addEventListener('click', toggleTheme);
 
 route(parse(location.hash.slice(1)));
 renderStatus();

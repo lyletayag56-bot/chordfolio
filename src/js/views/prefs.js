@@ -1,6 +1,7 @@
 // Settings: how charts look, the library's backup, and sharing a library between devices.
 import { esc, plural, safeFilename, ymd, session } from '../util.js';
 import { saveFile, canSaveFiles, inArtifact } from '../platform.js';
+import { themeChoice, setTheme, watchTheme } from '../theme.js';
 import { toast, copyOrShow, confirmDialog } from '../ui.js';
 import { INSTRUMENT_LABEL } from './shared.js';
 import { BUILTIN_SONGS } from '../library.js';
@@ -112,6 +113,11 @@ export function mountPrefs(el, ctx) {
     el.innerHTML = `<div class="page prefs">
       <h1 class="h1">Settings</h1>
       <section class="card">
+        <h2 class="h2">Appearance</h2>
+        <fieldset class="optset"><legend>Light or dark</legend>${radio('theme', 'auto', 'Match this device', themeChoice())}${radio('theme', 'light', 'Light', themeChoice())}${radio('theme', 'dark', 'Dark', themeChoice())}</fieldset>
+        <p class="muted small">The button at the top right of every screen switches between the two. The choice is kept on this device.</p>
+      </section>
+      <section class="card">
         <h2 class="h2">Charts</h2>
         <fieldset class="optset"><legend>Chord diagrams</legend>${Object.entries(INSTRUMENT_LABEL).map(([v, l]) => radio('instrument', v, v === 'none' ? 'Don’t show' : l, p.instrument)).join('')}</fieldset>
         <fieldset class="optset"><legend>Chord names</legend>${radio('chordStyle', 'letters', 'Letters (G, C, D7)', p.chordStyle)}${radio('chordStyle', 'nashville', 'Nashville numbers (1, 4, 57)', p.chordStyle)}</fieldset>
@@ -171,6 +177,7 @@ export function mountPrefs(el, ctx) {
     if (t.name === 'shareMode') { form.mode = t.value; form.bring = t.value === 'create'; form.out = ''; render(); return; }
     if (t.name === 'shareBring') { form.bring = t.checked; return; }
     if (t.name === 'shareName' || t.name === 'sharePass') return;
+    if (t.name === 'theme') { setTheme(t.value); return; }
     if (t.type === 'radio') store.setPrefs({ [t.name]: t.value });
     else if (t.type === 'checkbox') store.setPrefs({ [t.name]: t.checked });
     else if (t.type === 'range') store.setPrefs({ [t.name]: Number(t.value) });
@@ -224,6 +231,11 @@ export function mountPrefs(el, ctx) {
   el.addEventListener('input', onInput);
   el.addEventListener('change', onChange);
   el.addEventListener('click', onClick);
+  // the header's switch may be pressed while this screen is open
+  const unwatch = watchTheme(() => {
+    const r = el.querySelector(`input[name=theme][value=${themeChoice()}]`);
+    if (r) r.checked = true;
+  });
   render();
   return {
     update(what) {
@@ -237,6 +249,7 @@ export function mountPrefs(el, ctx) {
       else if (what === 'prefs' && !el.contains(document.activeElement)) render();
     },
     destroy() {
+      unwatch();
       el.removeEventListener('submit', onSubmit);
       el.removeEventListener('input', onInput);
       el.removeEventListener('change', onChange);

@@ -15,6 +15,7 @@
 <meta name="apple-mobile-web-app-title" content="Chordfolio">
 <meta property="og:title" content="Chordfolio">
 <meta property="og:description" content="Chord charts and set lists in the browser: search your songs, transpose, capo, chord diagrams, and play a set hands-free.">
+<script>try{var t=JSON.parse(localStorage.getItem('chordfolio.theme'));if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Barlow+Condensed:wght@500;600;700&display=swap">
@@ -95,6 +96,12 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 .status.busy::before { background: #fff; animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 .status:empty { display: none; }
+.theme-btn { flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: rgba(255, 255, 255, .9); cursor: pointer; }
+.theme-btn:hover { background: rgba(255, 255, 255, .16); color: #fff; }
+.theme-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.theme-btn svg { display: none; }
+.theme-btn[data-to=dark] .to-dark, .theme-btn[data-to=light] .to-light { display: block; }
+.status:empty + .theme-btn { margin-left: auto; }
 .banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px max(3vw, 12px); background: var(--soft); border-bottom: 1px solid var(--line); }
 .banner p { margin: 0; flex: 1 1 280px; }
 body[data-route=play] .top, body[data-route=play] .banner { display: none; }
@@ -445,11 +452,14 @@ body[data-route=play] .toast { bottom: 96px; }
 }
 @media (max-width: 700px) {
   .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .top { gap: 8px 12px; }
+  .nav a { padding: 0 10px; }
 }
 @media (max-width: 600px) {
-  .top { padding: 0 8px 0 12px; gap: 6px 10px; }
+  .top { padding: 0 6px 0 12px; gap: 6px 8px; }
   .brand-name { display: none; }
-  .nav a { padding: 0 10px; font-size: 15px; }
+  .nav a { padding: 0 8px; font-size: 15px; }
+  .theme-btn { width: 36px; height: 36px; }
   .tools { gap: 6px; padding: 8px 0; }
   .tools .btn, .song-acts .btn { min-height: 40px; padding: 0 11px; font-size: 14px; }
   .song-acts { gap: 6px; }
@@ -473,7 +483,11 @@ body[data-route=play] .toast { bottom: 96px; }
   .pn span { font-size: 15px; }
 }
 @media (max-width: 380px) {
-  .nav a { padding: 0 7px; font-size: 14px; }
+  .top { padding: 0 4px 0 8px; gap: 6px 5px; }
+  .logo { width: 26px; height: 26px; }
+  .nav { gap: 0; }
+  .nav a { padding: 0 5px; font-size: 14px; }
+  .theme-btn { width: 32px; height: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
@@ -486,6 +500,8 @@ body[data-route=play] .toast { bottom: 96px; }
   .detail-pane { display: block !important; }
   .song { padding: 0; max-width: none; }
   .chart.cols { columns: 2; column-gap: 40px; }
+  /* paper is light, whatever the screen was set to */
+  :root, :root[data-theme=dark] { color-scheme: light; --bg: #fff; --ink: #000; --muted: #444; --line: #ccc; --line-2: #999; --pane: #fff; --soft: #f3f3f3; --chord: #000; --sel: #eee; }
   body { background: #fff; color: #000; }
   .ch, .keychip, .dg-name { color: #000; }
 }
@@ -512,6 +528,10 @@ body[data-route=play] .toast { bottom: 96px; }
     <a href="#prefs" data-tab="prefs">Settings</a>
   </nav>
   <span id="status" class="status" role="status"></span>
+  <button type="button" id="theme" class="theme-btn">
+    <svg class="to-dark" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+    <svg class="to-light" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></g></svg>
+  </button>
 </header>
 <div id="banner" class="banner" role="status" hidden></div>
 <main id="view" tabindex="-1"><p class="boot">Opening your songbook…</p></main>
@@ -8020,11 +8040,61 @@ function mountPlay(el, ctx, setId) {
 return { mountPlay };
 })();
 
+// ---- js/theme.js
+__m["js/theme.js"] = (() => {
+// Light or dark. Until the viewer chooses, the page follows the device; a choice is kept on this device only,
+// since a phone on a dark stage and a laptop in a bright room may well want different ones.
+const { local } = __m["js/util.js"];
+
+const KEY = 'chordfolio.theme'; // the page's own first script reads this too, so the right colours show at once
+const device = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+const watchers = new Set();
+let choice = null; // 'light', 'dark', or null: as the device is set
+
+const tell = () => { for (const fn of watchers) fn(); };
+
+function apply() {
+  const root = document.documentElement;
+  if (choice) root.dataset.theme = choice; else delete root.dataset.theme;
+}
+
+// 'auto', 'light' or 'dark': what was chosen
+const themeChoice = () => choice || 'auto';
+// 'light' or 'dark': what is on screen
+const themeShown = () => choice || (device && device.matches ? 'dark' : 'light');
+
+function setTheme(next) {
+  choice = next === 'light' || next === 'dark' ? next : null;
+  if (choice) local.set(KEY, choice); else local.remove(KEY);
+  apply();
+  tell();
+}
+
+function toggleTheme() {
+  setTheme(themeShown() === 'dark' ? 'light' : 'dark');
+}
+
+// fn is called whenever what is chosen or shown changes; gives a function that stops it
+function watchTheme(fn) {
+  watchers.add(fn);
+  return () => watchers.delete(fn);
+}
+
+function startTheme() {
+  const kept = local.get(KEY);
+  choice = kept === 'light' || kept === 'dark' ? kept : null;
+  apply();
+  if (device && device.addEventListener) device.addEventListener('change', tell);
+}
+return { themeChoice, themeShown, setTheme, toggleTheme, watchTheme, startTheme };
+})();
+
 // ---- js/views/prefs.js
 __m["js/views/prefs.js"] = (() => {
 // Settings: how charts look, the library's backup, and sharing a library between devices.
 const { esc, plural, safeFilename, ymd, session } = __m["js/util.js"];
 const { saveFile, canSaveFiles, inArtifact } = __m["js/platform.js"];
+const { themeChoice, setTheme, watchTheme } = __m["js/theme.js"];
 const { toast, copyOrShow, confirmDialog } = __m["js/ui.js"];
 const { INSTRUMENT_LABEL } = __m["js/views/shared.js"];
 const { BUILTIN_SONGS } = __m["js/library.js"];
@@ -8136,6 +8206,11 @@ function mountPrefs(el, ctx) {
     el.innerHTML = `<div class="page prefs">
       <h1 class="h1">Settings</h1>
       <section class="card">
+        <h2 class="h2">Appearance</h2>
+        <fieldset class="optset"><legend>Light or dark</legend>${radio('theme', 'auto', 'Match this device', themeChoice())}${radio('theme', 'light', 'Light', themeChoice())}${radio('theme', 'dark', 'Dark', themeChoice())}</fieldset>
+        <p class="muted small">The button at the top right of every screen switches between the two. The choice is kept on this device.</p>
+      </section>
+      <section class="card">
         <h2 class="h2">Charts</h2>
         <fieldset class="optset"><legend>Chord diagrams</legend>${Object.entries(INSTRUMENT_LABEL).map(([v, l]) => radio('instrument', v, v === 'none' ? 'Don’t show' : l, p.instrument)).join('')}</fieldset>
         <fieldset class="optset"><legend>Chord names</legend>${radio('chordStyle', 'letters', 'Letters (G, C, D7)', p.chordStyle)}${radio('chordStyle', 'nashville', 'Nashville numbers (1, 4, 57)', p.chordStyle)}</fieldset>
@@ -8195,6 +8270,7 @@ function mountPrefs(el, ctx) {
     if (t.name === 'shareMode') { form.mode = t.value; form.bring = t.value === 'create'; form.out = ''; render(); return; }
     if (t.name === 'shareBring') { form.bring = t.checked; return; }
     if (t.name === 'shareName' || t.name === 'sharePass') return;
+    if (t.name === 'theme') { setTheme(t.value); return; }
     if (t.type === 'radio') store.setPrefs({ [t.name]: t.value });
     else if (t.type === 'checkbox') store.setPrefs({ [t.name]: t.checked });
     else if (t.type === 'range') store.setPrefs({ [t.name]: Number(t.value) });
@@ -8248,6 +8324,11 @@ function mountPrefs(el, ctx) {
   el.addEventListener('input', onInput);
   el.addEventListener('change', onChange);
   el.addEventListener('click', onClick);
+  // the header's switch may be pressed while this screen is open
+  const unwatch = watchTheme(() => {
+    const r = el.querySelector(`input[name=theme][value=${themeChoice()}]`);
+    if (r) r.checked = true;
+  });
   render();
   return {
     update(what) {
@@ -8261,6 +8342,7 @@ function mountPrefs(el, ctx) {
       else if (what === 'prefs' && !el.contains(document.activeElement)) render();
     },
     destroy() {
+      unwatch();
       el.removeEventListener('submit', onSubmit);
       el.removeEventListener('input', onInput);
       el.removeEventListener('change', onChange);
@@ -8287,6 +8369,7 @@ const { mountPlay } = __m["js/views/play.js"];
 const { mountPrefs } = __m["js/views/prefs.js"];
 const { receiveSentSong, addWebSong } = __m["js/views/webfind.js"];
 const { toast } = __m["js/ui.js"];
+const { startTheme, toggleTheme, themeShown, watchTheme } = __m["js/theme.js"];
 
 const store = createStore();
 const $view = document.getElementById('view');
@@ -8445,6 +8528,19 @@ document.addEventListener('keydown', e => {
 });
 
 document.getElementById('skip').addEventListener('click', () => $view.focus());
+
+// the light and dark switch in the header
+const $theme = document.getElementById('theme');
+function renderTheme() {
+  const to = themeShown() === 'dark' ? 'light' : 'dark';
+  $theme.dataset.to = to;
+  $theme.title = `Switch to ${to} mode`;
+  $theme.setAttribute('aria-label', $theme.title);
+}
+startTheme();
+renderTheme();
+watchTheme(renderTheme);
+$theme.addEventListener('click', toggleTheme);
 
 route(parse(location.hash.slice(1)));
 renderStatus();
