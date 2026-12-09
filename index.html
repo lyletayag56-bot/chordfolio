@@ -1833,12 +1833,13 @@ const { seal, unseal, labelOf, KIND, KINDS } = __m["js/vault.js"];
 const STORES = ['wss://nos.lol', 'wss://relay.snort.social', 'wss://relay.nostr.net', 'wss://relay.damus.io'];
 
 const PAGE = 500;
+const PER_SECOND = 20; // new items dated in one second at most: fewer than any store gives in one answer
 const BACKOFF = [2000, 5000, 15000, 30000, 60000];
 const keyOf = (kind, id) => kind + '\n' + id;
 
 // records: { songs: Map(id -> rec), sets: Map(id -> rec), meta: Map(id -> rec) }, rec = { t, d, dirty?, seen?, tooLarge? }.
 // The caller owns the maps and saves them when save() is called.
-function createSync({ vault, records, onRemote = () => {}, onProblem = () => {}, onState = () => {}, save = () => {}, stores = STORES, connect = url => new WebSocket(url), now = () => Date.now(), pageSize = PAGE, pace = 60, echo = 1500 }) {
+function createSync({ vault, records, onRemote = () => {}, onProblem = () => {}, onState = () => {}, save = () => {}, stores = STORES, connect = url => new WebSocket(url), now = () => Date.now(), pageSize = PAGE, nameSize = 50, pace = 60, echo = 1500 }) {
   const links = stores.map(url => ({ url, ws: null, open: false, caught: false, failed: false, have: new Map(), want: new Set(), sent: new Map(), again: new Map(), tries: 0, timer: null, pumping: false, page: null, refused: '' }));
   const labels = new Map();
   const sealed = new Map();
@@ -1847,6 +1848,9 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
   let healTimer = null;
   let lastSync = 0;
   const watchers = new Set();
+  const needs = new Map(); // items asked for by name: key -> label
+  let newNeeds = [];
+  let needTimer = null;
 
   async function label(kind, id) {
     const key = keyOf(kind, id);
@@ -1941,11 +1945,16 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
   function flush() {
     flushTimer = null;
     let any = false;
+    let fresh = 0;
     for (const kind of KINDS) {
       for (const [id, r] of records[kind]) {
         if (!r.dirty) continue;
+        const first = !r.t && !r.seen;
         // a second later than anything seen for this item, so every store takes it as the newest
         r.t = Math.max(now(), (r.t || 0) + 1000, (r.seen || 0) + 1000);
+        // Stores hand items back by the second they are dated, a limited number at a time. Hundreds dated in
+        // one second could never all be fetched again, so a batch of new ones is spread over the seconds before.
+        if (first) r.t -= 1000 * Math.floor(fresh++ / PER_SECOND);
         delete r.dirty;
         delete r.seen;
         delete r.tooLarge;
@@ -1976,6 +1985,7 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
     if (mine && mine.dirty) { mine.seen = Math.max(mine.seen || 0, r.t); return; }
     if (!mine || r.t > mine.t) {
       records[r.k].set(r.id, { t: r.t, d: r.d });
+      needs.delete(keyOf(r.k, r.id));
       sealed.set(keyOf(r.k, r.id), { t: r.t, event });
       save();
       onRemote(r.k, r.id, r.d);
@@ -1989,9 +1999,35 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
 
   function ask(link, until) {
     const filter = { kinds: [KIND], authors: [vault.pub], limit: pageSize };
-    if (until) filter.until = until;
-    link.page = { id: until ? 'more' : 'all', count: 0, oldest: Infinity, until: until || 0 };
+    if (until) filter.until = until; else link.most = 0;
+    link.page = { id: until ? 'more' : 'all', count: 0, oldest: Infinity, until: until || Infinity };
     link.ws.send(JSON.stringify(['REQ', link.page.id, filter]));
+  }
+
+  // Items a store may hold that its answers so far did not include, asked for by their labels.
+  function askFor(link, labels) {
+    const list = labels.filter(Boolean);
+    // a few at a time, well within what a store gives in one answer
+    for (let i = 0; i < list.length; i += nameSize) {
+      try { link.ws.send(JSON.stringify(['REQ', 'need' + (link.asks = (link.asks || 0) + 1), { kinds: [KIND], authors: [vault.pub], '#d': list.slice(i, i + nameSize) }])); } catch { return; }
+    }
+  }
+
+  // The caller refers to an item this device does not hold (a set lists a song that never arrived).
+  async function need(kind, id) {
+    const key = keyOf(kind, id);
+    if (!running || !records[kind] || records[kind].has(id) || needs.has(key)) return;
+    needs.set(key, '');
+    const lab = await label(kind, id);
+    if (!needs.has(key)) return;
+    needs.set(key, lab);
+    newNeeds.push(lab);
+    clearTimeout(needTimer);
+    needTimer = setTimeout(() => {
+      const labels = newNeeds;
+      newNeeds = [];
+      for (const link of links) if (link.open && link.caught) askFor(link, labels);
+    }, 150);
   }
 
   function onMessage(link, data) {
@@ -2002,13 +2038,26 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
       if (link.page && m[1] === link.page.id) { link.page.count++; link.page.oldest = Math.min(link.page.oldest, Number(m[2].created_at) || 0); }
       link.work = (link.work || Promise.resolve()).then(() => take(link, m[2])).catch(() => {});
     } else if (m[0] === 'EOSE') {
+      if (typeof m[1] === 'string' && m[1].startsWith('need')) { try { link.ws.send(JSON.stringify(['CLOSE', m[1]])); } catch { /* closing anyway */ } return; }
       const page = link.page;
       if (!page || m[1] !== page.id) return;
       link.page = null;
-      // a full page may mean there is more; ask for what is older, unless that would ask the same thing again
-      if (page.count >= pageSize && page.oldest !== page.until) { ask(link, page.oldest); return; }
+      // A store gives a limited number of items in one answer, and not always as many as were asked for, so
+      // an answer that is not empty never means "that is all". Ask on for what is older until nothing comes.
+      const most = link.most || 0;
+      link.most = Math.max(most, page.count);
+      let next = 0;
+      if (page.count && page.oldest < page.until) next = page.oldest; // that second again: more may be dated in it
+      else if (page.count && page.count >= most && page.oldest > 1) next = page.oldest - 1; // one second filled a whole answer: step past it
+      if (next) { try { ask(link, next); } catch { /* the close that follows starts over */ } return; }
       if (page.id === 'more') { try { link.ws.send(JSON.stringify(['CLOSE', 'more'])); } catch { /* closing anyway */ } }
-      (link.work || Promise.resolve()).then(() => { link.caught = true; link.tries = 0; changed(); return heal(link); });
+      (link.work || Promise.resolve()).then(() => {
+        link.caught = true;
+        link.tries = 0;
+        changed();
+        askFor(link, [...needs.values()]);
+        return heal(link);
+      });
     } else if (m[0] === 'OK') {
       const s = link.sent.get(m[1]);
       if (!s) return;
@@ -2087,6 +2136,7 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
     stop() {
       running = false;
       clearTimeout(flushTimer);
+      clearTimeout(needTimer);
       clearInterval(healTimer);
       for (const link of links) {
         clearTimeout(link.timer);
@@ -2102,6 +2152,7 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
       }
     },
     touch,
+    need,
     state,
     // Resolves once every store has either sent all it holds or could not be reached; or a little after the
     // first store has, so one slow store does not hold everything up; or after ms.
@@ -2160,10 +2211,25 @@ function recordsFrom(saved) {
   return out;
 }
 
+// Returns the text written, or '' when the browser would not keep it.
 function saveShare(saved, records) {
   const plain = { songs: {}, sets: {}, meta: {} };
   for (const kind of KINDS) for (const [id, r] of records[kind]) plain[kind][id] = r;
-  return local.set(SHARED_KEY, { v: 1, keys: saved.keys, since: saved.since, records: plain });
+  const text = JSON.stringify({ v: 1, keys: saved.keys, since: saved.since, records: plain });
+  try { window.localStorage.setItem(SHARED_KEY, text); return text; } catch { return ''; }
+}
+
+// The saved copy exactly as it is kept: another open tab may have written it since this one last looked.
+function storedShare() {
+  try { return window.localStorage.getItem(SHARED_KEY) || ''; } catch { return ''; }
+}
+
+// The records in a saved copy that belongs to the same library, or null.
+function recordsIn(text, pub) {
+  if (!text) return null;
+  let s;
+  try { s = JSON.parse(text); } catch { return null; }
+  return s && s.keys && s.keys.pub === pub && s.records ? recordsFrom(s) : null;
 }
 
 const forgetShare = () => local.remove(SHARED_KEY);
@@ -2208,7 +2274,7 @@ async function connectShare({ name, password, create = false, bring = false, joi
   if (!saveShare({ keys, since: Date.now() }, records)) throw { code: 'storage' };
   return { name: keys.name, found, brought };
 }
-return { PERSONAL_KEY, SHARED_KEY, MIN_NAME, MIN_PASSWORD, sharingAvailable, savedShare, recordsFrom, saveShare, forgetShare, connectShare };
+return { PERSONAL_KEY, SHARED_KEY, MIN_NAME, MIN_PASSWORD, sharingAvailable, savedShare, recordsFrom, saveShare, storedShare, recordsIn, forgetShare, connectShare };
 })();
 
 // ---- js/store.js
@@ -2219,7 +2285,7 @@ __m["js/store.js"] = (() => {
 const { BUILTIN_SONGS, sampleSets } = __m["js/library.js"];
 const { local, uid, cleanId } = __m["js/util.js"];
 const { use, inArtifact } = __m["js/platform.js"];
-const { PERSONAL_KEY: LOCAL_KEY, SHARED_KEY, savedShare, recordsFrom, saveShare, forgetShare } = __m["js/share.js"];
+const { PERSONAL_KEY: LOCAL_KEY, SHARED_KEY, savedShare, recordsFrom, saveShare, storedShare, recordsIn, forgetShare } = __m["js/share.js"];
 const { openVault } = __m["js/vault.js"];
 const { createSync } = __m["js/sync.js"];
 
@@ -2302,6 +2368,7 @@ function createStore({ today = new Date() } = {}) {
   let backend = null;
   let share = null; // { name, stores, open, caught, pending, synced, ... } while a shared library is open
   let leaveShare = null;
+  let absent = null; // in a shared library: why a song a set lists is not here
 
   const emit = what => {
     cache = {};
@@ -2797,9 +2864,64 @@ function createStore({ today = new Date() } = {}) {
     const records = recordsFrom(saved);
     let engine = null;
     let timer = null;
+    let lastText = storedShare();
+    const lent = new Set(); // unsent changes made in another open tab, which that tab sends itself
+    let lentTimer = null;
+
+    // Every tab of this browser keeps the whole library under one name, each from its own memory. What
+    // another tab wrote there is taken in before this one writes, so neither wipes out the other's songs.
+    function merge(text) {
+      if (text === lastText) return false;
+      lastText = text;
+      const theirs = recordsIn(text, saved.keys.pub);
+      if (!theirs) return true; // emptied or unreadable: this tab's copy has to be written again
+      const moved = new Set();
+      let borrowed = false;
+      for (const kind of Object.keys(records)) {
+        for (const [id, o] of theirs[kind]) {
+          const key = kind + '\n' + id;
+          const mine = records[kind].get(id);
+          let take;
+          if (!mine) take = true;
+          else if (mine.dirty && !lent.has(key)) take = false; // changed here and not yet sent: that stands
+          else if (o.dirty) take = mine.dirty ? !same(mine.d, o.d) : o.t >= mine.t; // a change made to an older copy than this one is left to that tab
+          else take = o.t > mine.t || (!!mine.dirty && o.t >= mine.t);
+          if (!take) continue;
+          const r = { t: o.t, d: o.d === undefined ? null : o.d };
+          if (o.dirty) { r.dirty = true; lent.add(key); borrowed = true; } else lent.delete(key);
+          records[kind].set(id, r);
+          if (kind !== 'songs' && kind !== 'sets') continue;
+          const doc = r.d && cleanDoc(kind, id, r.d);
+          if (doc) docs[kind].set(id, doc); else docs[kind].delete(id);
+          moved.add(kind);
+        }
+      }
+      for (const kind of moved) emit(kind);
+      // if that tab was closed before it could send them, this one does
+      if (borrowed && !lentTimer) lentTimer = setTimeout(() => {
+        lentTimer = null;
+        let any = false;
+        for (const key of lent) {
+          const [kind, id] = key.split('\n');
+          const r = records[kind].get(id);
+          if (r && r.dirty) any = true;
+        }
+        lent.clear();
+        if (any && engine) engine.touch();
+      }, 4000);
+      for (const kind of Object.keys(records)) {
+        for (const [id, r] of records[kind]) {
+          const o = theirs[kind].get(id);
+          if (!o || r.t > o.t || (r.dirty && !o.dirty)) return true; // this tab holds what the saved copy lacks
+        }
+      }
+      return false;
+    }
     const flush = () => {
       timer = null;
-      if (!saveShare(saved, records)) setState({ error: ERRORS.local });
+      merge(storedShare());
+      const text = saveShare(saved, records);
+      if (text) lastText = text; else setState({ error: ERRORS.local });
     };
     const saveSoon = () => { if (!timer) timer = setTimeout(flush, 150); };
     backend = {
@@ -2810,14 +2932,50 @@ function createStore({ today = new Date() } = {}) {
         r.d = doc ? clone(doc) : null; // null marks a removal, which the other devices must hear of too
         r.dirty = true;
         records[kind].set(id, r);
+        lent.delete(kind + '\n' + id);
         saveSoon();
         if (engine) engine.touch();
         if (done) done();
       },
     };
     window.addEventListener('pagehide', () => { if (timer) { clearTimeout(timer); flush(); } });
-    // left, or joined to another library, in another tab
-    window.addEventListener('storage', e => { if (e.key === SHARED_KEY && (!e.newValue || !e.newValue.includes(saved.keys.pub))) location.reload(); });
+    window.addEventListener('storage', e => {
+      if (e.key !== SHARED_KEY) return;
+      // left, or joined to another library, in another tab
+      if (!e.newValue || !e.newValue.includes(saved.keys.pub)) { location.reload(); return; }
+      if (merge(storedShare())) saveSoon();
+    });
+
+    // A set can list a song this device was never given. It is asked for by name; until the stores have had
+    // time to answer, the set says the song is on its way rather than gone.
+    const asked = new Map();
+    let lookTimer = null;
+    const WAIT = 8000;
+    function look() {
+      lookTimer = null;
+      if (!engine) return;
+      for (const s of sets()) {
+        for (const item of s.items || []) {
+          const id = item.songId;
+          if (builtinSongs.has(id) || records.songs.has(id) || asked.has(id)) continue;
+          asked.set(id, 0);
+          engine.need('songs', id);
+        }
+      }
+      const pending = [...asked].filter(([id, at]) => !at && !records.songs.has(id));
+      if (pending.length && share && share.caught) {
+        const at = Date.now();
+        for (const [id] of pending) asked.set(id, at);
+        setTimeout(() => emit('songs'), WAIT + 50);
+      }
+    }
+    const lookSoon = () => { if (!lookTimer) lookTimer = setTimeout(look, 200); };
+    listeners.add(what => { if (what === 'sets' || what === 'songs' || what === 'status') lookSoon(); });
+    absent = id => {
+      if (builtinSongs.has(id) || records.songs.has(id)) return 'gone';
+      const at = asked.get(id);
+      return at && Date.now() - at >= WAIT ? 'lost' : 'coming';
+    };
     ready.prefs = true;
     for (const kind of ['songs', 'sets']) {
       const entries = [];
@@ -2860,6 +3018,7 @@ function createStore({ today = new Date() } = {}) {
         },
       });
       engine.start();
+      lookSoon();
     }).catch(() => setState({ error: 'The shared library could not be opened in this browser.' }));
 
     leaveShare = () => {
@@ -2897,6 +3056,9 @@ function createStore({ today = new Date() } = {}) {
     leaveShared() { if (leaveShare) leaveShare(); },
     clearError() { if (state.error) setState({ error: '' }); },
     songs, song, sets, set, tags,
+    // Why a song a set lists is not here: 'gone' (removed), 'coming' (a shared library is still fetching it),
+    // 'lost' (no store of the shared library has it), or '' when it is here.
+    songMissing: id => (song(id) ? '' : absent ? absent(id) : 'gone'),
     prefs: () => prefs,
     setPrefs,
     saveSong, patchSong, deleteSong, resetSong, duplicateSong, importSongs,
@@ -4392,6 +4554,14 @@ const webSearch = q => ({
   ug: 'https://www.ultimate-guitar.com/search.php?search_type=title&value=' + encodeURIComponent(q),
 });
 
+// What a set shows in place of a song this device does not hold: the row's title, its second line, and the
+// longer note where the song would be played. See store.songMissing.
+const MISSING = {
+  gone: ['Song no longer in your library', '', 'It was removed from the library. Skip to the next one, or remove it from the set.'],
+  coming: ['Fetching this song…', 'It has not reached this device yet', 'This song is in the shared library but has not reached this device yet. It will show here as soon as it arrives.'],
+  lost: ['Song missing from the shared library', 'Open Chordfolio on the device that added it', 'The set lists this song, but it never reached the shared library. Open Chordfolio on the device that added it and it is sent again, or remove it from the set.'],
+};
+
 const INSTRUMENT_LABEL = { guitar: 'Guitar', ukulele: 'Ukulele', piano: 'Piano', none: 'Hide' };
 
 function diagramStrip(chords, instrument) {
@@ -4546,7 +4716,7 @@ function createAutoscroll(onChange) {
     get running() { return !!raf; },
   };
 }
-return { webSearch, INSTRUMENT_LABEL, diagramStrip, instrumentPicker, songText, songChordPro, setText, songMenuFilename, groupSets, setLabel, addToSetMenu, newSetDialog, chordsForDiagrams, createAutoscroll };
+return { webSearch, MISSING, INSTRUMENT_LABEL, diagramStrip, instrumentPicker, songText, songChordPro, setText, songMenuFilename, groupSets, setLabel, addToSetMenu, newSetDialog, chordsForDiagrams, createAutoscroll };
 })();
 
 // ---- js/relay.js
@@ -7464,7 +7634,7 @@ const { display, keyOptions } = __m["js/render.js"];
 const { searchSongs, sortTitle } = __m["js/search.js"];
 const { menu, toast, confirmDialog, copyOrShow } = __m["js/ui.js"];
 const { saveFile, canSaveFiles } = __m["js/platform.js"];
-const { groupSets, newSetDialog, setText } = __m["js/views/shared.js"];
+const { groupSets, newSetDialog, setText, MISSING } = __m["js/views/shared.js"];
 
 function dateBlock(date) {
   const d = parseYmd(date);
@@ -7608,7 +7778,8 @@ function mountSet(el, ctx, setId) {
         <button type="button" class="ib" data-remove aria-label="Remove from set">×</button>
       </span>`;
       if (!song) {
-        return `<li class="it missing" data-id="${esc(item.id)}"><span class="grip" aria-hidden="true"></span><span class="it-n">${i + 1}</span><span class="it-main"><span class="it-t">Song no longer in your library</span></span>${btns}</li>`;
+        const why = store.songMissing(item.songId) || 'gone';
+        return `<li class="it missing ${why}" data-id="${esc(item.id)}"><span class="grip" aria-hidden="true"></span><span class="it-n">${i + 1}</span><span class="it-main"><span class="it-t">${MISSING[why][0]}</span><span class="it-a">${MISSING[why][1]}</span></span>${btns}</li>`;
       }
       const d = display(song, { setKey: item.key });
       return `<li class="it" data-id="${esc(item.id)}">
@@ -7861,7 +8032,7 @@ const { display } = __m["js/render.js"];
 const { closePopover } = __m["js/ui.js"];
 const { keepAwake, toggleFullscreen, fullscreenSupported } = __m["js/platform.js"];
 const { songBody, chordPopover, capoHint } = __m["js/views/song.js"];
-const { createAutoscroll } = __m["js/views/shared.js"];
+const { createAutoscroll, MISSING } = __m["js/views/shared.js"];
 
 function mountPlay(el, ctx, setId) {
   const { store } = ctx;
@@ -7892,6 +8063,7 @@ function mountPlay(el, ctx, setId) {
     session.set(posKey, index);
     const item = set.items[index];
     const song = store.song(item.songId);
+    const why = song ? '' : store.songMissing(item.songId) || 'gone';
     const prefs = store.prefs();
     const titleOf = i => {
       const s = set.items[i] && store.song(set.items[i].songId);
@@ -7924,7 +8096,7 @@ function mountPlay(el, ctx, setId) {
           </header>
           ${d.capo ? capoHint(d) : ''}
           ${songBody(song, d, prefs, ctx.view, { setNote: item.notes || '' })}`
-        : '<div class="empty"><h2>This song is no longer in your library</h2><p>Skip to the next one, or remove it from the set.</p></div>'}
+        : `<div class="empty missing-song"><h2>${MISSING[why][0]}</h2><p>${MISSING[why][2]}</p></div>`}
       </article>
       <nav class="play-nav" aria-label="Songs in this set">
         <button type="button" class="pn prev" data-act="prev"${index === 0 ? ' disabled' : ''}><small>Previous</small><span>${index > 0 ? esc(titleOf(index - 1)) : 'Start of set'}</span></button>

@@ -5,7 +5,7 @@ import { display } from '../render.js';
 import { closePopover } from '../ui.js';
 import { keepAwake, toggleFullscreen, fullscreenSupported } from '../platform.js';
 import { songBody, chordPopover, capoHint } from './song.js';
-import { createAutoscroll } from './shared.js';
+import { createAutoscroll, MISSING } from './shared.js';
 
 export function mountPlay(el, ctx, setId) {
   const { store } = ctx;
@@ -36,6 +36,7 @@ export function mountPlay(el, ctx, setId) {
     session.set(posKey, index);
     const item = set.items[index];
     const song = store.song(item.songId);
+    const why = song ? '' : store.songMissing(item.songId) || 'gone';
     const prefs = store.prefs();
     const titleOf = i => {
       const s = set.items[i] && store.song(set.items[i].songId);
@@ -68,7 +69,7 @@ export function mountPlay(el, ctx, setId) {
           </header>
           ${d.capo ? capoHint(d) : ''}
           ${songBody(song, d, prefs, ctx.view, { setNote: item.notes || '' })}`
-        : '<div class="empty"><h2>This song is no longer in your library</h2><p>Skip to the next one, or remove it from the set.</p></div>'}
+        : `<div class="empty missing-song"><h2>${MISSING[why][0]}</h2><p>${MISSING[why][2]}</p></div>`}
       </article>
       <nav class="play-nav" aria-label="Songs in this set">
         <button type="button" class="pn prev" data-act="prev"${index === 0 ? ' disabled' : ''}><small>Previous</small><span>${index > 0 ? esc(titleOf(index - 1)) : 'Start of set'}</span></button>

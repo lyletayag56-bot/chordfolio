@@ -28,10 +28,25 @@ export function recordsFrom(saved) {
   return out;
 }
 
+// Returns the text written, or '' when the browser would not keep it.
 export function saveShare(saved, records) {
   const plain = { songs: {}, sets: {}, meta: {} };
   for (const kind of KINDS) for (const [id, r] of records[kind]) plain[kind][id] = r;
-  return local.set(SHARED_KEY, { v: 1, keys: saved.keys, since: saved.since, records: plain });
+  const text = JSON.stringify({ v: 1, keys: saved.keys, since: saved.since, records: plain });
+  try { window.localStorage.setItem(SHARED_KEY, text); return text; } catch { return ''; }
+}
+
+// The saved copy exactly as it is kept: another open tab may have written it since this one last looked.
+export function storedShare() {
+  try { return window.localStorage.getItem(SHARED_KEY) || ''; } catch { return ''; }
+}
+
+// The records in a saved copy that belongs to the same library, or null.
+export function recordsIn(text, pub) {
+  if (!text) return null;
+  let s;
+  try { s = JSON.parse(text); } catch { return null; }
+  return s && s.keys && s.keys.pub === pub && s.records ? recordsFrom(s) : null;
 }
 
 export const forgetShare = () => local.remove(SHARED_KEY);

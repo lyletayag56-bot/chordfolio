@@ -4,7 +4,7 @@
 import { BUILTIN_SONGS, sampleSets } from './library.js';
 import { local, uid, cleanId } from './util.js';
 import { use, inArtifact } from './platform.js';
-import { PERSONAL_KEY as LOCAL_KEY, SHARED_KEY, savedShare, recordsFrom, saveShare, forgetShare } from './share.js';
+import { PERSONAL_KEY as LOCAL_KEY, SHARED_KEY, savedShare, recordsFrom, saveShare, storedShare, recordsIn, forgetShare } from './share.js';
 import { openVault } from './vault.js';
 import { createSync } from './sync.js';
 
@@ -87,6 +87,7 @@ export function createStore({ today = new Date() } = {}) {
   let backend = null;
   let share = null; // { name, stores, open, caught, pending, synced, ... } while a shared library is open
   let leaveShare = null;
+  let absent = null; // in a shared library: why a song a set lists is not here
 
   const emit = what => {
     cache = {};
@@ -582,9 +583,64 @@ export function createStore({ today = new Date() } = {}) {
     const records = recordsFrom(saved);
     let engine = null;
     let timer = null;
+    let lastText = storedShare();
+    const lent = new Set(); // unsent changes made in another open tab, which that tab sends itself
+    let lentTimer = null;
+
+    // Every tab of this browser keeps the whole library under one name, each from its own memory. What
+    // another tab wrote there is taken in before this one writes, so neither wipes out the other's songs.
+    function merge(text) {
+      if (text === lastText) return false;
+      lastText = text;
+      const theirs = recordsIn(text, saved.keys.pub);
+      if (!theirs) return true; // emptied or unreadable: this tab's copy has to be written again
+      const moved = new Set();
+      let borrowed = false;
+      for (const kind of Object.keys(records)) {
+        for (const [id, o] of theirs[kind]) {
+          const key = kind + '\n' + id;
+          const mine = records[kind].get(id);
+          let take;
+          if (!mine) take = true;
+          else if (mine.dirty && !lent.has(key)) take = false; // changed here and not yet sent: that stands
+          else if (o.dirty) take = mine.dirty ? !same(mine.d, o.d) : o.t >= mine.t; // a change made to an older copy than this one is left to that tab
+          else take = o.t > mine.t || (!!mine.dirty && o.t >= mine.t);
+          if (!take) continue;
+          const r = { t: o.t, d: o.d === undefined ? null : o.d };
+          if (o.dirty) { r.dirty = true; lent.add(key); borrowed = true; } else lent.delete(key);
+          records[kind].set(id, r);
+          if (kind !== 'songs' && kind !== 'sets') continue;
+          const doc = r.d && cleanDoc(kind, id, r.d);
+          if (doc) docs[kind].set(id, doc); else docs[kind].delete(id);
+          moved.add(kind);
+        }
+      }
+      for (const kind of moved) emit(kind);
+      // if that tab was closed before it could send them, this one does
+      if (borrowed && !lentTimer) lentTimer = setTimeout(() => {
+        lentTimer = null;
+        let any = false;
+        for (const key of lent) {
+          const [kind, id] = key.split('\n');
+          const r = records[kind].get(id);
+          if (r && r.dirty) any = true;
+        }
+        lent.clear();
+        if (any && engine) engine.touch();
+      }, 4000);
+      for (const kind of Object.keys(records)) {
+        for (const [id, r] of records[kind]) {
+          const o = theirs[kind].get(id);
+          if (!o || r.t > o.t || (r.dirty && !o.dirty)) return true; // this tab holds what the saved copy lacks
+        }
+      }
+      return false;
+    }
     const flush = () => {
       timer = null;
-      if (!saveShare(saved, records)) setState({ error: ERRORS.local });
+      merge(storedShare());
+      const text = saveShare(saved, records);
+      if (text) lastText = text; else setState({ error: ERRORS.local });
     };
     const saveSoon = () => { if (!timer) timer = setTimeout(flush, 150); };
     backend = {
@@ -595,14 +651,50 @@ export function createStore({ today = new Date() } = {}) {
         r.d = doc ? clone(doc) : null; // null marks a removal, which the other devices must hear of too
         r.dirty = true;
         records[kind].set(id, r);
+        lent.delete(kind + '\n' + id);
         saveSoon();
         if (engine) engine.touch();
         if (done) done();
       },
     };
     window.addEventListener('pagehide', () => { if (timer) { clearTimeout(timer); flush(); } });
-    // left, or joined to another library, in another tab
-    window.addEventListener('storage', e => { if (e.key === SHARED_KEY && (!e.newValue || !e.newValue.includes(saved.keys.pub))) location.reload(); });
+    window.addEventListener('storage', e => {
+      if (e.key !== SHARED_KEY) return;
+      // left, or joined to another library, in another tab
+      if (!e.newValue || !e.newValue.includes(saved.keys.pub)) { location.reload(); return; }
+      if (merge(storedShare())) saveSoon();
+    });
+
+    // A set can list a song this device was never given. It is asked for by name; until the stores have had
+    // time to answer, the set says the song is on its way rather than gone.
+    const asked = new Map();
+    let lookTimer = null;
+    const WAIT = 8000;
+    function look() {
+      lookTimer = null;
+      if (!engine) return;
+      for (const s of sets()) {
+        for (const item of s.items || []) {
+          const id = item.songId;
+          if (builtinSongs.has(id) || records.songs.has(id) || asked.has(id)) continue;
+          asked.set(id, 0);
+          engine.need('songs', id);
+        }
+      }
+      const pending = [...asked].filter(([id, at]) => !at && !records.songs.has(id));
+      if (pending.length && share && share.caught) {
+        const at = Date.now();
+        for (const [id] of pending) asked.set(id, at);
+        setTimeout(() => emit('songs'), WAIT + 50);
+      }
+    }
+    const lookSoon = () => { if (!lookTimer) lookTimer = setTimeout(look, 200); };
+    listeners.add(what => { if (what === 'sets' || what === 'songs' || what === 'status') lookSoon(); });
+    absent = id => {
+      if (builtinSongs.has(id) || records.songs.has(id)) return 'gone';
+      const at = asked.get(id);
+      return at && Date.now() - at >= WAIT ? 'lost' : 'coming';
+    };
     ready.prefs = true;
     for (const kind of ['songs', 'sets']) {
       const entries = [];
@@ -645,6 +737,7 @@ export function createStore({ today = new Date() } = {}) {
         },
       });
       engine.start();
+      lookSoon();
     }).catch(() => setState({ error: 'The shared library could not be opened in this browser.' }));
 
     leaveShare = () => {
@@ -682,6 +775,9 @@ export function createStore({ today = new Date() } = {}) {
     leaveShared() { if (leaveShare) leaveShare(); },
     clearError() { if (state.error) setState({ error: '' }); },
     songs, song, sets, set, tags,
+    // Why a song a set lists is not here: 'gone' (removed), 'coming' (a shared library is still fetching it),
+    // 'lost' (no store of the shared library has it), or '' when it is here.
+    songMissing: id => (song(id) ? '' : absent ? absent(id) : 'gone'),
     prefs: () => prefs,
     setPrefs,
     saveSong, patchSong, deleteSong, resetSong, duplicateSong, importSongs,

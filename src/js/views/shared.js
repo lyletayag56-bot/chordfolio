@@ -10,6 +10,14 @@ export const webSearch = q => ({
   ug: 'https://www.ultimate-guitar.com/search.php?search_type=title&value=' + encodeURIComponent(q),
 });
 
+// What a set shows in place of a song this device does not hold: the row's title, its second line, and the
+// longer note where the song would be played. See store.songMissing.
+export const MISSING = {
+  gone: ['Song no longer in your library', '', 'It was removed from the library. Skip to the next one, or remove it from the set.'],
+  coming: ['Fetching this song…', 'It has not reached this device yet', 'This song is in the shared library but has not reached this device yet. It will show here as soon as it arrives.'],
+  lost: ['Song missing from the shared library', 'Open Chordfolio on the device that added it', 'The set lists this song, but it never reached the shared library. Open Chordfolio on the device that added it and it is sent again, or remove it from the set.'],
+};
+
 export const INSTRUMENT_LABEL = { guitar: 'Guitar', ukulele: 'Ukulele', piano: 'Piano', none: 'Hide' };
 
 export function diagramStrip(chords, instrument) {

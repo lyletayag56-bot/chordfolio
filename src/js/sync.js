@@ -8,12 +8,13 @@ import { seal, unseal, labelOf, KIND, KINDS } from './vault.js';
 export const STORES = ['wss://nos.lol', 'wss://relay.snort.social', 'wss://relay.nostr.net', 'wss://relay.damus.io'];
 
 const PAGE = 500;
+const PER_SECOND = 20; // new items dated in one second at most: fewer than any store gives in one answer
 const BACKOFF = [2000, 5000, 15000, 30000, 60000];
 const keyOf = (kind, id) => kind + '\n' + id;
 
 // records: { songs: Map(id -> rec), sets: Map(id -> rec), meta: Map(id -> rec) }, rec = { t, d, dirty?, seen?, tooLarge? }.
 // The caller owns the maps and saves them when save() is called.
-export function createSync({ vault, records, onRemote = () => {}, onProblem = () => {}, onState = () => {}, save = () => {}, stores = STORES, connect = url => new WebSocket(url), now = () => Date.now(), pageSize = PAGE, pace = 60, echo = 1500 }) {
+export function createSync({ vault, records, onRemote = () => {}, onProblem = () => {}, onState = () => {}, save = () => {}, stores = STORES, connect = url => new WebSocket(url), now = () => Date.now(), pageSize = PAGE, nameSize = 50, pace = 60, echo = 1500 }) {
   const links = stores.map(url => ({ url, ws: null, open: false, caught: false, failed: false, have: new Map(), want: new Set(), sent: new Map(), again: new Map(), tries: 0, timer: null, pumping: false, page: null, refused: '' }));
   const labels = new Map();
   const sealed = new Map();
@@ -22,6 +23,9 @@ export function createSync({ vault, records, onRemote = () => {}, onProblem = ()
   let healTimer = null;
   let lastSync = 0;
   const watchers = new Set();
+  const needs = new Map(); // items asked for by name: key -> label
+  let newNeeds = [];
+  let needTimer = null;
 
   async function label(kind, id) {
     const key = keyOf(kind, id);
@@ -116,11 +120,16 @@ export function createSync({ vault, records, onRemote = () => {}, onProblem = ()
   function flush() {
     flushTimer = null;
     let any = false;
+    let fresh = 0;
     for (const kind of KINDS) {
       for (const [id, r] of records[kind]) {
         if (!r.dirty) continue;
+        const first = !r.t && !r.seen;
         // a second later than anything seen for this item, so every store takes it as the newest
         r.t = Math.max(now(), (r.t || 0) + 1000, (r.seen || 0) + 1000);
+        // Stores hand items back by the second they are dated, a limited number at a time. Hundreds dated in
+        // one second could never all be fetched again, so a batch of new ones is spread over the seconds before.
+        if (first) r.t -= 1000 * Math.floor(fresh++ / PER_SECOND);
         delete r.dirty;
         delete r.seen;
         delete r.tooLarge;
@@ -151,6 +160,7 @@ export function createSync({ vault, records, onRemote = () => {}, onProblem = ()
     if (mine && mine.dirty) { mine.seen = Math.max(mine.seen || 0, r.t); return; }
     if (!mine || r.t > mine.t) {
       records[r.k].set(r.id, { t: r.t, d: r.d });
+      needs.delete(keyOf(r.k, r.id));
       sealed.set(keyOf(r.k, r.id), { t: r.t, event });
       save();
       onRemote(r.k, r.id, r.d);
@@ -164,9 +174,35 @@ export function createSync({ vault, records, onRemote = () => {}, onProblem = ()
 
   function ask(link, until) {
     const filter = { kinds: [KIND], authors: [vault.pub], limit: pageSize };
-    if (until) filter.until = until;
-    link.page = { id: until ? 'more' : 'all', count: 0, oldest: Infinity, until: until || 0 };
+    if (until) filter.until = until; else link.most = 0;
+    link.page = { id: until ? 'more' : 'all', count: 0, oldest: Infinity, until: until || Infinity };
     link.ws.send(JSON.stringify(['REQ', link.page.id, filter]));
+  }
+
+  // Items a store may hold that its answers so far did not include, asked for by their labels.
+  function askFor(link, labels) {
+    const list = labels.filter(Boolean);
+    // a few at a time, well within what a store gives in one answer
+    for (let i = 0; i < list.length; i += nameSize) {
+      try { link.ws.send(JSON.stringify(['REQ', 'need' + (link.asks = (link.asks || 0) + 1), { kinds: [KIND], authors: [vault.pub], '#d': list.slice(i, i + nameSize) }])); } catch { return; }
+    }
+  }
+
+  // The caller refers to an item this device does not hold (a set lists a song that never arrived).
+  async function need(kind, id) {
+    const key = keyOf(kind, id);
+    if (!running || !records[kind] || records[kind].has(id) || needs.has(key)) return;
+    needs.set(key, '');
+    const lab = await label(kind, id);
+    if (!needs.has(key)) return;
+    needs.set(key, lab);
+    newNeeds.push(lab);
+    clearTimeout(needTimer);
+    needTimer = setTimeout(() => {
+      const labels = newNeeds;
+      newNeeds = [];
+      for (const link of links) if (link.open && link.caught) askFor(link, labels);
+    }, 150);
   }
 
   function onMessage(link, data) {
@@ -177,13 +213,26 @@ export function createSync({ vault, records, onRemote = () => {}, onProblem = ()
       if (link.page && m[1] === link.page.id) { link.page.count++; link.page.oldest = Math.min(link.page.oldest, Number(m[2].created_at) || 0); }
       link.work = (link.work || Promise.resolve()).then(() => take(link, m[2])).catch(() => {});
     } else if (m[0] === 'EOSE') {
+      if (typeof m[1] === 'string' && m[1].startsWith('need')) { try { link.ws.send(JSON.stringify(['CLOSE', m[1]])); } catch { /* closing anyway */ } return; }
       const page = link.page;
       if (!page || m[1] !== page.id) return;
       link.page = null;
-      // a full page may mean there is more; ask for what is older, unless that would ask the same thing again
-      if (page.count >= pageSize && page.oldest !== page.until) { ask(link, page.oldest); return; }
+      // A store gives a limited number of items in one answer, and not always as many as were asked for, so
+      // an answer that is not empty never means "that is all". Ask on for what is older until nothing comes.
+      const most = link.most || 0;
+      link.most = Math.max(most, page.count);
+      let next = 0;
+      if (page.count && page.oldest < page.until) next = page.oldest; // that second again: more may be dated in it
+      else if (page.count && page.count >= most && page.oldest > 1) next = page.oldest - 1; // one second filled a whole answer: step past it
+      if (next) { try { ask(link, next); } catch { /* the close that follows starts over */ } return; }
       if (page.id === 'more') { try { link.ws.send(JSON.stringify(['CLOSE', 'more'])); } catch { /* closing anyway */ } }
-      (link.work || Promise.resolve()).then(() => { link.caught = true; link.tries = 0; changed(); return heal(link); });
+      (link.work || Promise.resolve()).then(() => {
+        link.caught = true;
+        link.tries = 0;
+        changed();
+        askFor(link, [...needs.values()]);
+        return heal(link);
+      });
     } else if (m[0] === 'OK') {
       const s = link.sent.get(m[1]);
       if (!s) return;
@@ -262,6 +311,7 @@ export function createSync({ vault, records, onRemote = () => {}, onProblem = ()
     stop() {
       running = false;
       clearTimeout(flushTimer);
+      clearTimeout(needTimer);
       clearInterval(healTimer);
       for (const link of links) {
         clearTimeout(link.timer);
@@ -277,6 +327,7 @@ export function createSync({ vault, records, onRemote = () => {}, onProblem = ()
       }
     },
     touch,
+    need,
     state,
     // Resolves once every store has either sent all it holds or could not be reached; or a little after the
     // first store has, so one slow store does not hold everything up; or after ms.

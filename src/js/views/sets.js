@@ -4,7 +4,7 @@ import { display, keyOptions } from '../render.js';
 import { searchSongs, sortTitle } from '../search.js';
 import { menu, toast, confirmDialog, copyOrShow } from '../ui.js';
 import { saveFile, canSaveFiles } from '../platform.js';
-import { groupSets, newSetDialog, setText } from './shared.js';
+import { groupSets, newSetDialog, setText, MISSING } from './shared.js';
 
 function dateBlock(date) {
   const d = parseYmd(date);
@@ -148,7 +148,8 @@ export function mountSet(el, ctx, setId) {
         <button type="button" class="ib" data-remove aria-label="Remove from set">×</button>
       </span>`;
       if (!song) {
-        return `<li class="it missing" data-id="${esc(item.id)}"><span class="grip" aria-hidden="true"></span><span class="it-n">${i + 1}</span><span class="it-main"><span class="it-t">Song no longer in your library</span></span>${btns}</li>`;
+        const why = store.songMissing(item.songId) || 'gone';
+        return `<li class="it missing ${why}" data-id="${esc(item.id)}"><span class="grip" aria-hidden="true"></span><span class="it-n">${i + 1}</span><span class="it-main"><span class="it-t">${MISSING[why][0]}</span><span class="it-a">${MISSING[why][1]}</span></span>${btns}</li>`;
       }
       const d = display(song, { setKey: item.key });
       return `<li class="it" data-id="${esc(item.id)}">

@@ -8,6 +8,7 @@ export class FakeRelay {
     this.down = false;
     this.refuse = '';
     this.accepted = 0;
+    this.asked = []; // every request made, for the tests to look at
   }
 
   // What a store does with one message from a client. reply(text) sends a message back to that client.
@@ -16,6 +17,7 @@ export class FakeRelay {
     if (m[0] === 'REQ') {
       const [, sub, f] = m;
       client.subs.set(sub, f);
+      this.asked.push(f);
       let list = [...this.items.values()].filter(e => this.match(f, e)).sort((a, b) => b.created_at - a.created_at);
       if (f.until) list = list.filter(e => e.created_at <= f.until);
       for (const e of list.slice(0, Math.min(f.limit || this.maxLimit, this.maxLimit))) client.reply(JSON.stringify(['EVENT', sub, e]));
@@ -37,7 +39,8 @@ export class FakeRelay {
   }
 
   match(f, e) {
-    return (!f.kinds || f.kinds.includes(e.kind)) && (!f.authors || f.authors.includes(e.pubkey));
+    const label = (e.tags.find(t => t[0] === 'd') || [])[1];
+    return (!f.kinds || f.kinds.includes(e.kind)) && (!f.authors || f.authors.includes(e.pubkey)) && (!f['#d'] || f['#d'].includes(label));
   }
 
   join(reply) {

@@ -169,6 +169,80 @@ test('a library larger than one page of answers arrives whole', async () => {
   a.sync.stop(); b.sync.stop();
 });
 
+test('a store that gives fewer answers than asked for still gives up the whole library', async () => {
+  // one real store answers with 100 items at most, whatever is asked
+  const relays = [new FakeRelay({ maxLimit: 20 })];
+  const keys = await keysFor('Band', 'a good password');
+  const a = await device(keys, relays);
+  let t = Date.now() - 600000;
+  for (let i = 0; i < 75; i++) a.records.songs.set('s' + i, { t: (t += 1000), d: { id: 's' + i, title: 'Song ' + i } });
+  a.sync.start();
+  await until(() => relays[0].items.size === 75);
+  const b = await device(keys, relays);
+  b.sync.start();
+  await until(() => b.records.songs.size === 75);
+  // and having seen all the store holds, a device does not send it all back again
+  const before = relays[0].accepted;
+  await wait(150);
+  assert.equal(relays[0].accepted, before);
+  a.sync.stop(); b.sync.stop();
+});
+
+test('many songs brought in at once can all be fetched again', async () => {
+  const relays = [new FakeRelay({ maxLimit: 20 })];
+  const keys = await keysFor('Band', 'a good password');
+  const a = await device(keys, relays);
+  a.sync.start();
+  for (let i = 0; i < 90; i++) a.write('songs', 's' + i, { id: 's' + i, title: 'Song ' + i });
+  await until(() => relays[0].items.size === 90);
+  // no second holds more than a store will give in one answer
+  const perSecond = new Map();
+  for (const e of relays[0].items.values()) perSecond.set(e.created_at, (perSecond.get(e.created_at) || 0) + 1);
+  assert.ok(Math.max(...perSecond.values()) <= 20, `at most ${Math.max(...perSecond.values())} a second`);
+  assert.ok(Math.max(...perSecond.keys()) <= Math.floor(Date.now() / 1000), 'none dated in the future');
+  const b = await device(keys, relays);
+  b.sync.start();
+  await until(() => b.records.songs.size === 90);
+  a.sync.stop(); b.sync.stop();
+});
+
+test('a song a set needs is asked for by name', async () => {
+  // twelve songs dated in one second, in a store that answers with five at most: going back through time
+  // can never reach the other seven
+  const relays = [new FakeRelay({ maxLimit: 5 })];
+  const keys = await keysFor('Band', 'a good password');
+  const a = await device(keys, relays);
+  const t = Date.now() - 600000;
+  for (let i = 0; i < 12; i++) a.records.songs.set('s' + i, { t, d: { id: 's' + i, title: 'Song ' + i } });
+  a.sync.start();
+  await until(() => relays[0].items.size === 12);
+  a.sync.stop();
+  const b = await device(keys, relays, { nameSize: 5 });
+  b.sync.start();
+  await until(() => b.sync.state().caught === 1);
+  await wait(60);
+  const lacking = [...a.records.songs.keys()].filter(id => !b.records.songs.has(id));
+  assert.equal(lacking.length, 7);
+  for (const id of lacking) b.sync.need('songs', id);
+  b.sync.need('songs', 'never-existed');
+  await until(() => b.records.songs.size === 12);
+  assert.deepEqual(b.heard.find(h => h[1] === lacking[0])[2], { id: lacking[0], title: 'Song ' + lacking[0].slice(1) });
+  // asked once, not over and over
+  const asks = () => relays[0].asked.filter(f => f['#d']).length;
+  const n = asks();
+  b.sync.need('songs', 'never-existed');
+  b.sync.need('songs', lacking[0]);
+  await wait(400);
+  assert.equal(asks(), n);
+  // a device that connects with the need already known asks as soon as it has caught up
+  const c = await device(keys, relays);
+  c.sync.start();
+  c.sync.need('songs', lacking[0]);
+  c.sync.need('songs', lacking[1]);
+  await until(() => c.records.songs.has(lacking[0]) && c.records.songs.has(lacking[1]));
+  b.sync.stop(); c.sync.stop();
+});
+
 test('with the wrong password there is nothing to find', async () => {
   const relays = [new FakeRelay()];
   const a = await device(await keysFor('Band', 'a good password'), relays);

@@ -70,6 +70,12 @@ untrusted:
   item for each key and label, so a device without the password cannot change or remove anything.
 - Each device holds the whole library and sends a store whatever it lacks, so a store that loses data, or goes
   away, is made good by the next device that connects.
+- A store answers with a limited number of items at a time (100 at one of them), so a device asks on for older
+  ones until nothing more comes. When a set lists a song the device still lacks, it asks the stores for that one
+  song by its label, and the set says the song is being fetched, or is missing from the library, rather than
+  that it was removed.
+- Several tabs of one browser share one saved copy. Each takes in what another wrote before it writes, so a tab
+  that has not heard of a new song cannot wipe it out.
 
 What this does not give: anyone who has the name and password can read and change everything, there is no way to
 take access back from one device short of starting a new library with a new password, and a forgotten password

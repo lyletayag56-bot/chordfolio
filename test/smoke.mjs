@@ -645,6 +645,69 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await b.page.reload();
   await a.page.waitForFunction(() => !document.querySelector('.rows a[href="#song-my-own-song-ab12"]'), null, { timeout: 12000 });
 
+  const paste = async (page, text) => {
+    await go(page, 'import');
+    await page.waitForSelector('#paste-text');
+    await page.fill('#paste-text', text);
+    await page.waitForTimeout(500);
+    await page.locator('button[data-act=save]').click();
+    await page.waitForSelector('.song .chart');
+  };
+  const listed = (page, title) => page.waitForFunction(t => [...document.querySelectorAll('.rows li')].some(li => li.textContent.includes(t)), title, { timeout: 8000 });
+  const until = async (test, what) => {
+    for (let i = 0; i < 80; i++) { if (test()) return; await new Promise(r => setTimeout(r, 100)); }
+    assert.fail(what);
+  };
+
+  step = 'shared library: two tabs of one browser';
+  await b.page.waitForFunction(() => !/syncing|offline/.test(document.getElementById('status').title), null, { timeout: 12000 });
+  const a2 = await a.context.newPage();
+  await a2.goto(base + '#songs');
+  await a2.waitForSelector('.rows li');
+  storesDown(true); // so that nothing gets from one tab to the other by way of the stores
+  await paste(a.page, 'Tab One Song\nJane Doe\n\nG        D\nFirst tab sings\n');
+  await listed(a2, 'Tab One Song');
+  await paste(a2, 'Tab Two Song\nJane Doe\n\nC        G\nSecond tab sings\n');
+  await go(a.page, 'songs');
+  await listed(a.page, 'Tab Two Song');
+  await a.page.waitForTimeout(700);
+  const kept = await a.page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('chordfolio.shared.v1')).records.songs).map(r => r.d && r.d.title));
+  assert.ok(kept.includes('Tab One Song') && kept.includes('Tab Two Song'), `neither tab wiped out the other's song (${kept.join(', ')})`);
+  storesDown(false);
+  await a2.close();
+  await a.page.reload();
+  await b.page.reload();
+  await b.page.waitForSelector('.rows li');
+  await listed(b.page, 'Tab One Song');
+  await listed(b.page, 'Tab Two Song');
+  problems.splice(0, problems.length, ...problems.filter(p => !/shared library: two tabs/.test(p)));
+
+  step = 'shared library: a set lists a song the stores never got';
+  await a.page.waitForFunction(() => !/syncing|offline/.test(document.getElementById('status').textContent), null, { timeout: 12000 });
+  await b.page.goto('about:blank'); // this device is away
+  const keysNow = () => [...stores.values()].map(r => new Set(r.items.keys()));
+  const before = keysNow();
+  await paste(a.page, 'Late Song\nJane Doe\n\nG        D\nComes along later\n');
+  await until(() => keysNow().every((k, i) => k.size === before[i].size + 1), 'the song reaches every store');
+  const songKeys = keysNow().map((k, i) => [...k].filter(x => !before[i].has(x)));
+  await a.page.click('.song [data-act=add]');
+  await a.page.click('.menu [data-pick=sample-sunday]');
+  await until(() => keysNow().every((k, i) => k.size === before[i].size + 2), 'the set reaches every store');
+  [...stores.values()].forEach((r, i) => { for (const k of songKeys[i]) r.items.delete(k); r.asked.length = 0; });
+  await b.page.goto(base + '#set-sample-sunday');
+  await b.page.waitForSelector('.it.missing.coming', { timeout: 8000 });
+  assert.match(await b.page.textContent('.it.missing'), /Fetching this song/);
+  await shot(b.page, 'share-song-coming');
+  await b.page.waitForSelector('.it.missing.lost', { timeout: 14000 });
+  assert.match(await b.page.textContent('.it.missing'), /missing from the shared library/i);
+  assert.ok([...stores.values()].some(r => r.asked.some(f => f['#d'])), 'the song was asked for by name');
+  await shot(b.page, 'share-song-lost');
+  await a.page.reload(); // the device that has the song opens Chordfolio, and gives it to the stores again
+  await b.page.waitForFunction(() => [...document.querySelectorAll('.it .it-t')].some(e => /Late Song/.test(e.textContent)), null, { timeout: 12000 });
+  assert.equal(await b.page.locator('.it.missing').count(), 0, 'the set is whole again');
+  await go(b.page, 'songs');
+  await b.page.waitForSelector('.rows li');
+
   step = 'shared library: settings while connected, and leaving';
   await go(a.page, 'prefs');
   await a.page.waitForSelector('.share-state');
