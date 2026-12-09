@@ -217,6 +217,10 @@ select { cursor: pointer; }
 .ch .cb { font-weight: 600; opacity: .85; }
 .ch.nn { font-feature-settings: "tnum"; }
 .ln.only { display: flex; flex-wrap: wrap; gap: 0 1.2em; }
+.ln.bars .sg { position: relative; margin-top: 1.25em; }
+.ln.bars .ly { font-family: var(--f-mono); font-size: .8em; }
+.ln.bars .ch { position: absolute; left: 0; bottom: 100%; padding: 0; }
+.ln.bars .ch.e { display: none; }
 .ln.only .ch { padding-right: 0; }
 .an { display: block; font: italic .78em/1.6 var(--f-ui); color: var(--muted); padding-right: .4em; }
 .gap { height: .7em; }
@@ -298,6 +302,28 @@ body[data-route=play] .toast { bottom: 96px; }
 .find-status.busy::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--chord); animation: pulse 1.2s ease-in-out infinite; }
 .find-status.bad { color: var(--ink); background: var(--sel); border-radius: 10px; padding: 10px 12px; }
 .find-more { margin: 12px 0 0; }
+.hear-row { margin-top: 14px; }
+.hear-link input { flex: 1 1 240px; width: auto; }
+.hear-note:empty { display: none; }
+.hear-how { margin-top: 14px; padding: 14px 16px; border-radius: 12px; background: var(--sel); }
+.hear-how p { margin: 0 0 8px; }
+.hear-steps { margin: 0; padding-left: 22px; }
+.hear-steps li { margin: 4px 0; }
+.hear-bar { display: block; width: 100%; height: 8px; margin-top: 10px; accent-color: var(--chord); }
+.hear-live { margin-top: 14px; }
+.hear-now { margin: 0; min-height: 84px; display: flex; align-items: center; }
+.hear-chord { font: 700 64px/1 var(--f-head); color: var(--chord); }
+.hear-meter { display: flex; align-items: center; gap: 12px; margin: 4px 0 10px; font-variant-numeric: tabular-nums; font-weight: 700; }
+.hear-level { flex: 0 1 220px; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.hear-level i { display: block; height: 100%; width: 0; background: var(--chord); transition: width .3s; }
+.hear-live .hear-status { margin: 0 0 12px; color: var(--muted); }
+.hear-result { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+.hear-result > * { margin: 0; }
+.hear-facts { font-size: 17px; }
+.hear-used b { color: var(--chord); margin-right: 6px; white-space: nowrap; }
+.hear-pv { max-height: 520px; overflow-y: auto; }
+.hear-terms { margin: 10px 0 14px; padding-left: 20px; }
+.hear-terms li { margin: 4px 0; }
 .wr { list-style: none; margin: 8px 0 0; padding: 0; max-height: 460px; overflow-y: auto; }
 .wr:empty { display: none; }
 .wr-row { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 2px 0; }

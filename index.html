@@ -238,6 +238,10 @@ select { cursor: pointer; }
 .ch .cb { font-weight: 600; opacity: .85; }
 .ch.nn { font-feature-settings: "tnum"; }
 .ln.only { display: flex; flex-wrap: wrap; gap: 0 1.2em; }
+.ln.bars .sg { position: relative; margin-top: 1.25em; }
+.ln.bars .ly { font-family: var(--f-mono); font-size: .8em; }
+.ln.bars .ch { position: absolute; left: 0; bottom: 100%; padding: 0; }
+.ln.bars .ch.e { display: none; }
 .ln.only .ch { padding-right: 0; }
 .an { display: block; font: italic .78em/1.6 var(--f-ui); color: var(--muted); padding-right: .4em; }
 .gap { height: .7em; }
@@ -319,6 +323,28 @@ body[data-route=play] .toast { bottom: 96px; }
 .find-status.busy::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--chord); animation: pulse 1.2s ease-in-out infinite; }
 .find-status.bad { color: var(--ink); background: var(--sel); border-radius: 10px; padding: 10px 12px; }
 .find-more { margin: 12px 0 0; }
+.hear-row { margin-top: 14px; }
+.hear-link input { flex: 1 1 240px; width: auto; }
+.hear-note:empty { display: none; }
+.hear-how { margin-top: 14px; padding: 14px 16px; border-radius: 12px; background: var(--sel); }
+.hear-how p { margin: 0 0 8px; }
+.hear-steps { margin: 0; padding-left: 22px; }
+.hear-steps li { margin: 4px 0; }
+.hear-bar { display: block; width: 100%; height: 8px; margin-top: 10px; accent-color: var(--chord); }
+.hear-live { margin-top: 14px; }
+.hear-now { margin: 0; min-height: 84px; display: flex; align-items: center; }
+.hear-chord { font: 700 64px/1 var(--f-head); color: var(--chord); }
+.hear-meter { display: flex; align-items: center; gap: 12px; margin: 4px 0 10px; font-variant-numeric: tabular-nums; font-weight: 700; }
+.hear-level { flex: 0 1 220px; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.hear-level i { display: block; height: 100%; width: 0; background: var(--chord); transition: width .3s; }
+.hear-live .hear-status { margin: 0 0 12px; color: var(--muted); }
+.hear-result { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+.hear-result > * { margin: 0; }
+.hear-facts { font-size: 17px; }
+.hear-used b { color: var(--chord); margin-right: 6px; white-space: nowrap; }
+.hear-pv { max-height: 520px; overflow-y: auto; }
+.hear-terms { margin: 10px 0 14px; padding-left: 20px; }
+.hear-terms li { margin: 4px 0; }
 .wr { list-style: none; margin: 8px 0 0; padding: 0; max-height: 460px; overflow-y: auto; }
 .wr:empty { display: none; }
 .wr-row { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 2px 0; }
@@ -3918,18 +3944,20 @@ function lyricLine(line, opts) {
     const text = seg.lyric === '' ? '' : esc(seg.lyric);
     return `<span class="sg${seg.chord ? ' hc' : ''}">${top || '<b class="ch e"></b>'}<span class="ly">${text || (seg.chord ? '&#8203;' : '')}</span></span>`;
   };
-  // keep the pieces of one word together so a line never wraps inside a word
+  // bars of beats (| / / / / |) are set evenly, so that the bars line up down the page
+  const bars = /^[\s|/.]*$/.test(line.segments.map(s => s.lyric).join(''));
+  // keep the pieces of one word together so a line never wraps inside a word (nor inside a bar)
   let out = '';
   let group = [];
   words.forEach((seg, i) => {
     group.push(seg);
     const next = words[i + 1];
-    const endsWord = !next || seg.lyric === '' || /\s$/.test(seg.lyric) || /^\s/.test(next.lyric);
+    const endsWord = bars ? !next || (next.lyric.startsWith('|') && !!words[i + 2]) : !next || seg.lyric === '' || /\s$/.test(seg.lyric) || /^\s/.test(next.lyric);
     if (!endsWord) return;
     out += group.length > 1 ? `<span class="wd">${group.map(segHtml).join('')}</span>` : segHtml(group[0]);
     group = [];
   });
-  return `<div class="ln wc">${out}</div>`;
+  return `<div class="ln wc${bars ? ' bars' : ''}">${out}</div>`;
 }
 
 function linesHtml(lines, opts) {
@@ -5841,15 +5869,1336 @@ function receiveSentSong(ctx, onDone) {
 return { addWebSong, mountWebFind, bookmarklet, mountBrowserButton, receiveSentSong };
 })();
 
+// ---- js/hear.js
+__m["js/hear.js"] = (() => {
+// Hearing the chords in a recording. All of it runs on the device, on the sound itself:
+//   1. find the beat, from where the sound gets suddenly louder
+//   2. measure how strongly each of the twelve notes sounds during each beat (allowing for a recording that
+//      is tuned a little sharp or flat)
+//   3. compare that with what each major and minor chord would sound like, and pick the run of chords that
+//      fits best while changing chord no more often than music does
+//   4. work out the bars and the key from the chords, and listen for sevenths
+// It gets most of a plainly played song right. It misses quick changes and richer chords, and a busy mix can
+// fool it, so its answer is a draft to correct by ear.
+const { keyName, keySpelling, mod12 } = __m["js/music.js"];
+
+const RATE = 11025; // sound is brought down to about this many samples a second: enough for the notes chords use
+const LOW = 36; // C2, as a MIDI note number
+const HIGH = 96; // up to B6
+
+// --- helpers ------------------------------------------------------------------------------
+
+const pow2Near = x => 2 ** Math.round(Math.log2(x));
+
+function makeFft(n) {
+  const bits = Math.log2(n);
+  const rev = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    let r = 0;
+    for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b);
+    rev[i] = r;
+  }
+  const cos = new Float64Array(n / 2);
+  const sin = new Float64Array(n / 2);
+  for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / n); sin[i] = Math.sin((2 * Math.PI * i) / n); }
+  return (re, im) => {
+    for (let i = 0; i < n; i++) {
+      const j = rev[i];
+      if (j > i) { const t = re[i]; re[i] = re[j]; re[j] = t; }
+    }
+    im.fill(0);
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1;
+      const step = n / size;
+      for (let start = 0; start < n; start += size) {
+        for (let k = 0; k < half; k++) {
+          const c = cos[k * step], s = sin[k * step];
+          const a = start + k, b = a + half;
+          const tr = re[b] * c + im[b] * s;
+          const ti = im[b] * c - re[b] * s;
+          re[b] = re[a] - tr; im[b] = im[a] - ti;
+          re[a] += tr; im[a] += ti;
+        }
+      }
+    }
+  };
+}
+
+const hann = n => Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
+
+// One channel, at about RATE samples a second.
+function prepare(samples, rate) {
+  const factor = Math.max(1, Math.round(rate / RATE));
+  if (factor === 1) return { x: samples, rate };
+  // keep what is below the new upper limit, then take every factor-th sample
+  const taps = 8 * factor + 1;
+  const mid = (taps - 1) / 2;
+  const h = new Float64Array(taps);
+  let sum = 0;
+  for (let i = 0; i < taps; i++) {
+    const t = i - mid;
+    const sinc = t === 0 ? 1 : Math.sin((Math.PI * t * 0.9) / factor) / ((Math.PI * t * 0.9) / factor);
+    h[i] = sinc * (0.54 - 0.46 * Math.cos((2 * Math.PI * i) / (taps - 1)));
+    sum += h[i];
+  }
+  const out = new Float32Array(Math.floor(samples.length / factor));
+  for (let o = 0; o < out.length; o++) {
+    const c = o * factor;
+    let v = 0;
+    for (let i = 0; i < taps; i++) {
+      const j = c + i - mid;
+      if (j >= 0 && j < samples.length) v += samples[j] * h[i];
+    }
+    out[o] = v / sum;
+  }
+  return { x: out, rate: rate / factor };
+}
+
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+// --- the beat -----------------------------------------------------------------------------
+
+// How suddenly the sound grows, about 86 times a second.
+async function onsets(x, rate, progress) {
+  const n = pow2Near(rate * 0.09);
+  const hop = Math.round(rate / 86);
+  const fft = makeFft(n);
+  const win = hann(n);
+  const re = new Float64Array(n), im = new Float64Array(n);
+  // bands that widen with pitch, as hearing does
+  const edges = [];
+  for (let f = 60; f < rate / 2; f *= 1.19) edges.push(Math.max(1, Math.round((f * n) / rate)));
+  const bands = edges.length - 1;
+  const frames = Math.max(0, Math.floor((x.length - n) / hop) + 1);
+  const env = new Float32Array(frames);
+  let prev = new Float32Array(bands);
+  let cur = new Float32Array(bands);
+  for (let t = 0; t < frames; t++) {
+    const at = t * hop;
+    for (let i = 0; i < n; i++) re[i] = x[at + i] * win[i];
+    fft(re, im);
+    let flux = 0;
+    for (let b = 0; b < bands; b++) {
+      let e = 0;
+      const hi = Math.max(edges[b] + 1, edges[b + 1]);
+      for (let k = edges[b]; k < hi && k < n / 2; k++) e += Math.hypot(re[k], im[k]);
+      cur[b] = Math.log1p(100 * e / (hi - edges[b]));
+      if (t && cur[b] > prev[b]) flux += cur[b] - prev[b];
+    }
+    env[t] = flux;
+    [prev, cur] = [cur, prev];
+    if (t % 2000 === 1999) { progress(t / frames); await tick(); }
+  }
+  // what stands out from the half second around it
+  const w = Math.round(0.25 * rate / hop);
+  const out = new Float32Array(frames);
+  let run = 0;
+  for (let t = 0; t < Math.min(w, frames); t++) run += env[t];
+  for (let t = 0; t < frames; t++) {
+    const lo = Math.max(0, t - w), hi = Math.min(frames - 1, t + w);
+    if (t + w < frames && t > 0) run += env[t + w];
+    if (t - w - 1 >= 0) run -= env[t - w - 1];
+    out[t] = Math.max(0, env[t] - run / (hi - lo + 1));
+  }
+  let sq = 0;
+  for (const v of out) sq += v * v;
+  const sd = Math.sqrt(sq / Math.max(1, frames)) || 1;
+  for (let t = 0; t < frames; t++) out[t] /= sd;
+  return { env: out, per: hop / rate };
+}
+
+// Beats a minute, from how the loud moments repeat. People tap songs at about 110, so that is favoured.
+function tempoOf(env, per, T) {
+  const lagFor = bpm => 60 / bpm / per;
+  const lo = Math.floor(lagFor(220)), hi = Math.ceil(lagFor(48));
+  const span = Math.min(env.length, Math.round(90 / per)); // a minute and a half is plenty
+  const from = Math.max(0, Math.floor((env.length - span) / 2));
+  let best = 0, bestLag = lagFor(110);
+  const score = lag => {
+    if (lag >= span - 8) return 0;
+    let s = 0;
+    for (let t = from + lag; t < from + span; t++) s += env[t] * env[t - lag];
+    return s / Math.max(1, span - lag);
+  };
+  for (let lag = lo; lag <= hi && lag < span / 2; lag++) {
+    const bpm = 60 / (lag * per);
+    // a steady beat also repeats at twice and three times its length; that tells it from its half
+    const s = (score(lag) + T.second * score(lag * 2) + T.third * score(lag * 3) + T.fourth * score(lag * 4)) * Math.exp(-0.5 * (Math.log2(bpm / T.centre) / T.spread) ** 2);
+    if (s > best) { best = s; bestLag = lag; }
+  }
+  return bestLag;
+}
+
+// The beat times: loud moments about one period apart, chosen as a whole (after Ellis, 2007).
+function beatsOf(env, per, period) {
+  const n = env.length;
+  if (n < period * 4) return [];
+  // each moment, with its neighbours
+  const local = new Float32Array(n);
+  const g = Math.max(1, Math.round(period / 32));
+  for (let t = 0; t < n; t++) {
+    let v = 0, wsum = 0;
+    for (let d = -2 * g; d <= 2 * g; d++) {
+      const j = t + d;
+      if (j < 0 || j >= n) continue;
+      const w = Math.exp(-0.5 * (d / g) ** 2);
+      v += env[j] * w; wsum += w;
+    }
+    local[t] = v / wsum;
+  }
+  const tight = 100;
+  const cum = new Float32Array(n);
+  const back = new Int32Array(n).fill(-1);
+  const lo = Math.round(period / 2), hi = Math.round(period * 2);
+  const pen = new Float32Array(hi + 1);
+  for (let d = lo; d <= hi; d++) pen[d] = -tight * Math.log(d / period) ** 2;
+  let top = 0;
+  for (let t = 0; t < n; t++) {
+    let best = -Infinity, arg = -1;
+    for (let d = lo; d <= hi; d++) {
+      const p = t - d;
+      if (p < 0) break;
+      const s = cum[p] + pen[d];
+      if (s > best) { best = s; arg = p; }
+    }
+    // a first beat needs something to stand on
+    if (arg < 0 || best < 0.01 * top) { cum[t] = local[t]; back[t] = -1; } else { cum[t] = local[t] + best; back[t] = arg; }
+    if (cum[t] > top) top = cum[t];
+  }
+  // the last beat: the best place in the final period
+  let end = n - 1;
+  for (let t = Math.max(0, n - Math.round(period)); t < n; t++) if (cum[t] > cum[end]) end = t;
+  const beats = [];
+  for (let t = end; t >= 0; t = back[t]) { beats.push(t * per); if (back[t] < 0) break; }
+  return beats.reverse();
+}
+
+// --- the notes ----------------------------------------------------------------------------
+
+// How strongly each semitone from LOW to HIGH sounds, about ten times a second.
+async function semitones(x, rate, progress) {
+  const n = pow2Near(rate * 0.37);
+  const hop = n / 4;
+  const fft = makeFft(n);
+  const win = hann(n);
+  const re = new Float64Array(n), im = new Float64Array(n);
+  const frames = Math.max(0, Math.floor((x.length - n) / hop) + 1);
+  const half = n / 2;
+  const mags = new Float32Array(half);
+  const binHz = rate / n;
+
+  // 1. how far from standard pitch the recording is, from where its clearest notes fall
+  let sx = 0, sy = 0;
+  const stride = Math.max(1, Math.floor(frames / 200));
+  const kLo = Math.ceil(150 / binHz), kHi = Math.min(half - 2, Math.floor(1200 / binHz));
+  for (let t = 0; t < frames; t += stride) {
+    const at = t * hop;
+    for (let i = 0; i < n; i++) re[i] = x[at + i] * win[i];
+    fft(re, im);
+    let max = 0;
+    for (let k = 1; k < half; k++) { mags[k] = Math.hypot(re[k], im[k]); if (mags[k] > max) max = mags[k]; }
+    for (let k = kLo; k <= kHi; k++) {
+      const m = mags[k];
+      if (m < 0.15 * max || m <= mags[k - 1] || m < mags[k + 1]) continue;
+      const a = Math.log(mags[k - 1] + 1e-12), b = Math.log(m + 1e-12), c = Math.log(mags[k + 1] + 1e-12);
+      const f = (k + (0.5 * (a - c)) / (a - 2 * b + c)) * binHz;
+      const off = 2 * Math.PI * (12 * Math.log2(f / 440));
+      sx += m * Math.cos(off); sy += m * Math.sin(off);
+    }
+  }
+  const tuning = sx || sy ? Math.atan2(sy, sx) / (2 * Math.PI) : 0; // in semitones, -0.5 to 0.5
+
+  // 2. which parts of the spectrum belong to which semitone
+  const notes = HIGH - LOW;
+  const first = new Int32Array(notes), weights = [];
+  for (let m = 0; m < notes; m++) {
+    const fc = 440 * 2 ** ((LOW + m - 69 + tuning) / 12);
+    const k0 = Math.max(1, Math.ceil((fc * 2 ** (-0.8 / 12)) / binHz));
+    const k1 = Math.min(half - 1, Math.floor((fc * 2 ** (0.8 / 12)) / binHz));
+    const w = [];
+    for (let k = k0; k <= k1; k++) w.push(Math.max(0, 1 - Math.abs(12 * Math.log2((k * binHz) / fc)) / 0.8));
+    if (!w.length) { w.push(1); first[m] = Math.min(half - 1, Math.max(1, Math.round(fc / binHz))); } else first[m] = k0;
+    const s = w.reduce((a, b) => a + b, 0) || 1;
+    weights.push(Float32Array.from(w, v => v / s));
+  }
+
+  const out = new Float32Array(frames * notes);
+  const loud = new Float32Array(frames);
+  const row = new Float32Array(notes);
+  for (let t = 0; t < frames; t++) {
+    const at = t * hop;
+    let energy = 0;
+    for (let i = 0; i < n; i++) { const v = x[at + i]; energy += v * v; re[i] = v * win[i]; }
+    loud[t] = Math.sqrt(energy / n);
+    fft(re, im);
+    for (let m = 0; m < notes; m++) {
+      const w = weights[m];
+      let s = 0;
+      for (let i = 0; i < w.length; i++) { const k = first[m] + i; s += w[i] * Math.hypot(re[k], im[k]); }
+      row[m] = Math.sqrt(s); // quiet notes count for more than their loudness says
+    }
+    // drums and hiss fill every semitone alike: keep what stands above its neighbours
+    for (let m = 0; m < notes; m++) {
+      let s = 0, c = 0;
+      for (let j = Math.max(0, m - 6); j <= Math.min(notes - 1, m + 6); j++) { s += row[j]; c++; }
+      out[t * notes + m] = Math.max(0, row[m] - s / c);
+    }
+    if (t % 300 === 299) { progress(t / frames); await tick(); }
+  }
+  return { notes: out, loud, frames, per: hop / rate, width: n / rate, tuning };
+}
+
+// --- the chords ---------------------------------------------------------------------------
+
+// What a chord puts into the twelve notes: its own notes, and the overtones each one carries.
+function template(tones) {
+  const t = new Float64Array(12);
+  for (const pc of tones) { t[mod12(pc)] += 1; t[mod12(pc + 7)] += 0.3; t[mod12(pc + 4)] += 0.1; }
+  const norm = Math.hypot(...t);
+  return t.map(v => v / norm);
+}
+// The numbers the hearing turns on, found by marking it against recordings whose chords are known.
+const TUNE = {
+  bass: 0.18, // how much the lowest note counts towards a chord's root
+  fifth: 0.05,
+  change: 0.12, // what a change of chord costs, when the bars are not known
+  onBar: 0.07, // ... on the first beat of a bar
+  midBar: 0.12, // ... on the third beat of four
+  offBar: 0.22, // ... on any other beat
+  flip: 0.08, // extra, for major to minor on the same note or back
+  inKey: 0.03, // what a chord gains by belonging to the key
+  faint: 0.5, // how much less a faint beat says than a full one (0: as much, 1: in proportion)
+  second: 0.5, third: 0, fourth: 0.25, // tempo: how much a beat's twice, three and four times length count
+  centre: 110, spread: 0.8, // tempo: the pace people tap at, and how far (in doublings) songs stray from it
+};
+const TEMPLATES = [];
+for (let r = 0; r < 12; r++) TEMPLATES.push({ root: r, minor: false, t: template([r, r + 4, r + 7]) });
+for (let r = 0; r < 12; r++) TEMPLATES.push({ root: r, minor: true, t: template([r, r + 3, r + 7]) });
+const NONE = 24; // no chord sounding
+
+function fold(notes, at, bass) {
+  const out = new Float64Array(12);
+  const width = HIGH - LOW;
+  for (let m = 0; m < width; m++) {
+    const midi = LOW + m;
+    const w = bass ? (midi < 60 ? Math.exp(-0.5 * ((midi - 45) / 8) ** 2) : 0) : (midi >= 45 ? Math.exp(-0.5 * ((midi - 64) / 13) ** 2) : 0);
+    if (w) out[midi % 12] += w * notes[at + m];
+  }
+  return out;
+}
+
+// How well each chord fits one stretch of sound.
+function fitChords(treble, bass, T = TUNE) {
+  const tn = Math.hypot(...treble) || 1;
+  const bmax = Math.max(...bass) || 1;
+  const fit = new Float64Array(25);
+  for (let s = 0; s < 24; s++) {
+    const { root, t } = TEMPLATES[s];
+    let dot = 0;
+    for (let i = 0; i < 12; i++) dot += treble[i] * t[i];
+    fit[s] = dot / tn + T.bass * (bass[root] / bmax) + T.fifth * (bass[(root + 7) % 12] / bmax);
+  }
+  return fit;
+}
+
+// The best run of chords: each stretch wants the chord that fits it, and each change of chord has a cost.
+function bestPath(fits, cost, flip = 0) {
+  const n = fits.length;
+  const S = 25;
+  let score = Float64Array.from(fits[0]);
+  const back = [];
+  for (let t = 1; t < n; t++) {
+    let top = 0;
+    for (let s = 1; s < S; s++) if (score[s] > score[top]) top = s;
+    const c = cost(t);
+    const next = new Float64Array(S);
+    const from = new Int8Array(S);
+    for (let s = 0; s < S; s++) {
+      if (score[s] >= score[top] - c) { next[s] = score[s]; from[s] = s; } else { next[s] = score[top] - c; from[s] = top; }
+      // the same note's other chord is the likeliest mishearing, so coming from it costs more
+      if (flip && s < 24 && from[s] === (s + 12) % 24) {
+        let best = score[s], arg = s;
+        for (let p = 0; p < S; p++) {
+          if (p === s) continue;
+          const v = score[p] - c - (p === (s + 12) % 24 ? flip : 0);
+          if (v > best) { best = v; arg = p; }
+        }
+        next[s] = best; from[s] = arg;
+      }
+      next[s] += fits[t][s];
+    }
+    back.push(from);
+    score = next;
+  }
+  let s = 0;
+  for (let i = 1; i < S; i++) if (score[i] > score[s]) s = i;
+  const path = new Int8Array(n);
+  for (let t = n - 1; t >= 0; t--) { path[t] = s; if (t) s = back[t - 1][s]; }
+  return path;
+}
+
+// Where the bars start, and whether they are of four beats or three: chords mostly change on the first beat.
+function barsOf(path) {
+  const changes = [];
+  for (let t = 1; t < path.length; t++) if (path[t] !== path[t - 1]) changes.push(t);
+  let best = { meter: 4, phase: 0, share: 0 };
+  if (changes.length < 4) return best;
+  for (const meter of [4, 3]) {
+    for (let phase = 0; phase < meter; phase++) {
+      let hits = 0;
+      for (const c of changes) if ((c - phase) % meter === 0) hits++;
+      // how far above chance, so that threes and fours can be compared
+      const share = (hits / changes.length - 1 / meter) / (1 - 1 / meter);
+      if (share > best.share + (meter === 3 ? 0.12 : 0)) best = { meter, phase, share };
+    }
+  }
+  return best;
+}
+
+function keyOf(seconds) {
+  // seconds[s]: how long each of the 24 chords sounds
+  let best = -1, key = { pc: 0, minor: false };
+  for (let k = 0; k < 12; k++) {
+    const maj = [k, k + 5, k + 7].map(mod12), min = [k + 2, k + 4, k + 9].map(mod12);
+    let s = 0;
+    for (const r of maj) s += seconds[r];
+    for (const r of min) s += seconds[12 + r];
+    s += 0.5 * seconds[k] + 0.3 * seconds[12 + mod12(k + 9)];
+    if (s > best) { best = s; key = { pc: k, minor: seconds[12 + mod12(k + 9)] > 1.25 * seconds[k] }; }
+  }
+  return key.minor ? { pc: mod12(key.pc + 9), minor: true } : key;
+}
+
+// samples: one channel of sound; rate: its samples a second.
+// Gives { duration, tempo, meter, key, tuning, beats: [seconds], chords: [{ start, end, beat, chord }] }, the
+// chords in order with the beat each starts on, or null when the recording is too short or silent.
+async function hearChords(samples, sampleRate, { onProgress = () => {}, tune = {} } = {}) {
+  const T = { ...TUNE, ...tune };
+  const { x, rate } = prepare(samples, sampleRate);
+  const duration = x.length / rate;
+  if (duration < 4) return null;
+  const on = await onsets(x, rate, p => onProgress(0.4 * p));
+  const period = tempoOf(on.env, on.per, T);
+  let beats = beatsOf(on.env, on.per, period);
+  if (beats.length < 8) {
+    // no beat to follow: half-second steps
+    beats = [];
+    for (let t = 0; t < duration; t += 0.5) beats.push(t);
+  }
+  // carry the beat on to both ends
+  const gap = (beats[beats.length - 1] - beats[0]) / (beats.length - 1);
+  while (beats[0] - gap > 0) beats.unshift(beats[0] - gap);
+  while (beats[beats.length - 1] + gap < duration) beats.push(beats[beats.length - 1] + gap);
+
+  const st = await semitones(x, rate, p => onProgress(0.4 + 0.55 * p));
+  const width = HIGH - LOW;
+  const sorted = Float32Array.from(st.loud).sort();
+  const usual = sorted[Math.floor(sorted.length * 0.7)] || 0;
+  if (!usual) return null;
+
+  // one picture of the notes for each beat
+  const n = beats.length;
+  const treble = [], bass = [], fits = [], quiet = [], strength = [];
+  for (let b = 0; b < n; b++) {
+    const from = beats[b], to = b + 1 < n ? beats[b + 1] : duration;
+    const mean = new Float32Array(width);
+    let count = 0, loud = 0;
+    // the first sixth of a beat still rings with the chord before it
+    const f0 = Math.max(0, Math.ceil((from + (to - from) / 6 - st.width / 2) / st.per));
+    const f1 = Math.min(st.frames - 1, Math.floor((to - st.width / 2) / st.per));
+    for (let f = f0; f <= Math.max(f0, f1) && f < st.frames; f++) {
+      for (let m = 0; m < width; m++) mean[m] += st.notes[f * width + m];
+      loud += st.loud[f];
+      count++;
+    }
+    const tr = fold(mean, 0, false), ba = fold(mean, 0, true);
+    treble.push(tr); bass.push(ba);
+    const silent = !count || loud / count < 0.04 * usual;
+    quiet.push(silent);
+    const fit = fitChords(tr, ba, T);
+    if (silent) { fit.fill(0); fit[NONE] = 1; } else fit[NONE] = 0.2;
+    fits.push(fit);
+    strength.push(count ? Math.hypot(...tr) : 0);
+  }
+  // a faint beat (a rest, a muted strum) says less about the chord than a full one
+  const full = Float64Array.from(strength).sort()[Math.floor(n * 0.7)] || 1;
+  for (let b = 0; b < n; b++) {
+    if (quiet[b]) continue;
+    const w = 1 - T.faint + T.faint * Math.min(1, strength[b] / full);
+    for (let s = 0; s < 24; s++) fits[b][s] *= w;
+  }
+
+  // once to find the bars, then again knowing that chords change at their start
+  const firstPath = bestPath(fits, () => T.change, T.flip);
+  const bars = barsOf(firstPath);
+  // the key, from how long each chord sounds
+  const secondsOf = p => {
+    const seconds = new Float64Array(24);
+    for (let b = 0; b < n; b++) if (p[b] < 24) seconds[p[b]] += (b + 1 < n ? beats[b + 1] : duration) - beats[b];
+    return seconds;
+  };
+  const firstKey = keyOf(secondsOf(firstPath));
+  // chords that belong to the key are likelier than ones that do not
+  if (T.inKey) {
+    const k = firstKey.minor ? mod12(firstKey.pc + 3) : firstKey.pc;
+    const home = new Set([k, mod12(k + 5), mod12(k + 7), 12 + mod12(k + 2), 12 + mod12(k + 4), 12 + mod12(k + 9)]);
+    if (firstKey.minor) home.add(mod12(k + 4)); // a minor key's major fifth chord
+    for (let b = 0; b < n; b++) if (!quiet[b]) for (const s of home) fits[b][s] += T.inKey;
+  }
+  const path = bestPath(fits, t => {
+    const pos = (((t - bars.phase) % bars.meter) + bars.meter) % bars.meter;
+    if (bars.share < 0.25) return T.change;
+    if (pos === 0) return T.onBar;
+    return bars.meter === 4 && pos === 2 ? T.midBar : T.offBar;
+  }, T.flip);
+  const key = keyOf(secondsOf(path));
+  const names = keySpelling({ pc: key.pc, minor: key.minor });
+
+  const chords = [];
+  for (let b = 0; b < n;) {
+    let e = b + 1;
+    while (e < n && path[e] === path[b]) e++;
+    const start = beats[b], end = e < n ? beats[e] : duration;
+    if (path[b] < 24) {
+      const { root, minor } = TEMPLATES[path[b]];
+      // a seventh, when that note sounds about as strongly as the chord's own
+      const sum = new Float64Array(12);
+      for (let i = b; i < e; i++) for (let pc = 0; pc < 12; pc++) sum[pc] += treble[i][pc];
+      const own = (sum[root] + sum[mod12(root + (minor ? 3 : 4))] + sum[mod12(root + 7)]) / 3;
+      const flat7 = sum[mod12(root + 10)], maj7 = sum[mod12(root + 11)];
+      let suffix = minor ? 'm' : '';
+      if (own > 0 && e - b >= 2) {
+        if (flat7 > 0.8 * own && flat7 > 1.4 * maj7) suffix += '7';
+        else if (!minor && maj7 > 0.8 * own && maj7 > 1.4 * flat7) suffix = 'maj7';
+      }
+      chords.push({ start, end, beat: b, beats: e - b, chord: names[root] + suffix });
+    }
+    b = e;
+  }
+  // a single beat of some chord before the song's first is the opening strum caught early, not a chord
+  if (chords.length > 1 && chords[0].beats === 1 && chords[1].beat === chords[0].beat + 1) chords.shift();
+  onProgress(1);
+  if (!chords.length) return null;
+  return {
+    duration,
+    tempo: Math.round(60 / gap),
+    meter: bars.meter,
+    downbeat: bars.phase,
+    sure: bars.share >= 0.25, // whether the bars could be told
+    key: keyName(key.pc, key.minor),
+    tuning: Math.round(st.tuning * 100), // cents sharp (+) or flat (-) of standard pitch
+    beats,
+    chords,
+  };
+}
+
+// The chord sounding in a second or so of sound, or '' when none is clear. For showing while listening.
+function chordNow(samples, sampleRate) {
+  const { x, rate } = prepare(samples, sampleRate);
+  const n = pow2Near(rate * 0.37);
+  if (x.length < n) return '';
+  const fft = makeFft(n);
+  const win = hann(n);
+  const re = new Float64Array(n), im = new Float64Array(n);
+  let energy = 0;
+  const at = x.length - n;
+  for (let i = 0; i < n; i++) { const v = x[at + i]; energy += v * v; re[i] = v * win[i]; }
+  if (Math.sqrt(energy / n) < 0.004) return '';
+  fft(re, im);
+  const width = HIGH - LOW;
+  const row = new Float32Array(width);
+  const binHz = rate / n;
+  for (let m = 0; m < width; m++) {
+    const fc = 440 * 2 ** ((LOW + m - 69) / 12);
+    const k0 = Math.max(1, Math.ceil((fc * 2 ** (-0.5 / 12)) / binHz)), k1 = Math.min(n / 2 - 1, Math.floor((fc * 2 ** (0.5 / 12)) / binHz));
+    let s = 0;
+    for (let k = k0; k <= Math.max(k0, k1); k++) s += Math.hypot(re[k], im[k]);
+    row[m] = Math.sqrt(s / (Math.max(k0, k1) - k0 + 1));
+  }
+  const clean = new Float32Array(width);
+  for (let m = 0; m < width; m++) {
+    let s = 0, c = 0;
+    for (let j = Math.max(0, m - 6); j <= Math.min(width - 1, m + 6); j++) { s += row[j]; c++; }
+    clean[m] = Math.max(0, row[m] - s / c);
+  }
+  const fit = fitChords(fold(clean, 0, false), fold(clean, 0, true));
+  let a = 0, b = -1;
+  for (let s = 1; s < 24; s++) { if (fit[s] > fit[a]) { b = a; a = s; } else if (b < 0 || fit[s] > fit[b]) b = s; }
+  if (fit[a] < 0.75 || fit[a] - fit[b] < 0.03) return '';
+  const { root, minor } = TEMPLATES[a];
+  return keySpelling({ pc: 0, minor: false })[root] + (minor ? 'm' : '');
+}
+return { prepare, hearChords, chordNow };
+})();
+
+// ---- js/sound.js
+__m["js/sound.js"] = (() => {
+// Small tools for sound as numbers: bringing it down to fewer samples a second, as it arrives or all at once.
+
+// A filter that keeps what is below a new upper limit: `cut` is that limit as a share of the old one.
+function lowpass(cut, taps) {
+  const mid = (taps - 1) / 2;
+  const h = new Float64Array(taps);
+  let sum = 0;
+  for (let i = 0; i < taps; i++) {
+    const t = (i - mid) * Math.PI * cut;
+    h[i] = (t === 0 ? 1 : Math.sin(t) / t) * (0.54 - 0.46 * Math.cos((2 * Math.PI * i) / (taps - 1)));
+    sum += h[i];
+  }
+  for (let i = 0; i < taps; i++) h[i] /= sum;
+  return h;
+}
+
+// For sound that arrives in pieces: give each piece, get back every factor-th sample of the filtered sound.
+function decimator(factor) {
+  if (factor <= 1) return piece => Float32Array.from(piece);
+  const taps = 8 * factor + 1;
+  const h = lowpass(0.9 / factor, taps);
+  let kept = new Float32Array(0);
+  return piece => {
+    const buf = new Float32Array(kept.length + piece.length);
+    buf.set(kept);
+    buf.set(piece, kept.length);
+    const count = buf.length >= taps ? Math.floor((buf.length - taps) / factor) + 1 : 0;
+    const out = new Float32Array(count);
+    for (let o = 0; o < count; o++) {
+      const at = o * factor;
+      let v = 0;
+      for (let i = 0; i < taps; i++) v += buf[at + i] * h[i];
+      out[o] = v;
+    }
+    kept = buf.slice(count * factor);
+    return out;
+  };
+}
+
+// The whole of a sound at another number of samples a second.
+function resample(samples, from, to) {
+  if (from === to) return samples;
+  let x = samples;
+  if (to < from) {
+    const taps = 2 * Math.ceil((4 * from) / to) + 1;
+    const h = lowpass((0.9 * to) / from, taps);
+    const mid = (taps - 1) / 2;
+    x = new Float32Array(samples.length);
+    for (let n = 0; n < x.length; n++) {
+      let v = 0;
+      const lo = Math.max(0, mid - n), hi = Math.min(taps, samples.length - n + mid);
+      for (let i = lo; i < hi; i++) v += samples[n + i - mid] * h[i];
+      x[n] = v;
+    }
+  }
+  const out = new Float32Array(Math.floor((samples.length * to) / from));
+  const step = from / to;
+  for (let o = 0; o < out.length; o++) {
+    const at = o * step, i = Math.floor(at), f = at - i;
+    out[o] = x[i] * (1 - f) + (i + 1 < x.length ? x[i + 1] : x[i]) * f;
+  }
+  return out;
+}
+
+// Where to cut a long sound into pieces of about `length` seconds, each cut at the quietest moment nearby,
+// so that no word is cut in two. Gives the start of every piece, in samples.
+function quietCuts(samples, rate, length = 28, search = 6) {
+  const cuts = [0];
+  const win = Math.floor(rate * 0.2);
+  for (;;) {
+    const from = cuts[cuts.length - 1];
+    if (samples.length - from <= (length + 1) * rate) break;
+    const lo = from + Math.floor((length - search) * rate), hi = from + Math.floor(length * rate);
+    let best = hi, least = Infinity;
+    for (let at = lo; at + win <= hi; at += win >> 1) {
+      let e = 0;
+      for (let i = at; i < at + win; i += 4) e += samples[i] * samples[i];
+      if (e < least) { least = e; best = at + (win >> 1); }
+    }
+    cuts.push(best);
+  }
+  return cuts;
+}
+return { decimator, resample, quietCuts };
+})();
+
+// ---- js/hearchart.js
+__m["js/hearchart.js"] = (() => {
+// Turning what was heard in a recording into a chart: bars of beats with the chords where they change, or,
+// when the words were heard too, the words with each chord on the word it changes at.
+const BARS_A_LINE = 4;
+const LINES_A_BLOCK = 4;
+
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+// |[G]/ / / / |/ / / / |[C]/ / [D]/ / |[G]/ / / / |   A stroke for a beat, a dot for a beat of silence.
+function barChart(heard) {
+  const { chords, beats, meter } = heard;
+  if (!chords.length) return '';
+  const startsAt = new Map(chords.map(c => [c.beat, c]));
+  const sounding = new Set();
+  for (const c of chords) for (let b = c.beat; b < c.beat + c.beats; b++) sounding.add(b);
+  const phase = ((heard.downbeat % meter) + meter) % meter;
+  const first = chords[0].beat;
+  const start = first - ((((first - phase) % meter) + meter) % meter);
+  const last = chords[chords.length - 1];
+  const end = last.beat + last.beats;
+  const out = [];
+  let line = [];
+  let lines = 0;
+  const flush = () => {
+    if (!line.length) return;
+    if (lines % LINES_A_BLOCK === 0) {
+      const at = start + lines * BARS_A_LINE * meter;
+      if (out.length) out.push('');
+      out.push(`{comment: ${clock(beats[Math.max(0, Math.min(beats.length - 1, at))] || 0)}}`);
+    }
+    out.push(`|${line.join(' |')} |`);
+    line = [];
+    lines++;
+  };
+  for (let b = start; b < end; b += meter) {
+    const bar = [];
+    for (let k = 0; k < meter; k++) {
+      const c = startsAt.get(b + k);
+      bar.push((c ? `[${c.chord}]` : '') + (sounding.has(b + k) ? '/' : '.'));
+    }
+    line.push(bar.join(' '));
+    if (line.length === BARS_A_LINE) flush();
+  }
+  flush();
+  return out.join('\n');
+}
+
+// What a speech model writes when there is no singing to hear: nothing but marks, or one of the stock lines
+// it falls back on over music.
+const NOT_WORDS = /^[\s♪♫*.,!?\-–—…]*$/;
+const STOCK = /^(thank you|thanks|thank you (very|so) much|thanks for watching|thank you for watching|you|bye|bye[- ]bye|subtitles by .*|.*amara\.org.*)[.!]*$/i;
+// "[MUSIC PLAYING]", "(upbeat music)": a description, not words. The closing mark is sometimes missing.
+const tidy = text => String(text || '').replace(/[♪♫]/g, ' ').replace(/\[[^[\]]*\]?/g, ' ').replace(/\([^()]*\)?/g, ' ').replace(/\s+/g, ' ').trim();
+// the same few words over and over, far past what a song does: the model going round in circles
+const circling = words => words.length >= 12 && new Set(words.map(w => w.toLowerCase())).size <= words.length / 4;
+const SLOWEST = 2.5; // seconds a sung word may last; a phrase said to last longer was not being sung all that time
+
+// phrases: [{ start, end, text }] in seconds, as a speech model hears them. Gives them cleaned, in order,
+// with a time for every word, and long ones divided.
+function lyricLines(phrases, { longest = 11 } = {}) {
+  const lines = [];
+  const sorted = phrases
+    .map(p => ({ start: Number(p.start), end: Number(p.end), text: tidy(p.text) }))
+    .filter(p => Number.isFinite(p.start) && !NOT_WORDS.test(p.text) && !STOCK.test(p.text) && !circling(p.text.split(' ')))
+    .sort((a, b) => a.start - b.start);
+  for (const p of sorted) {
+    const words = p.text.split(' ');
+    const end = Number.isFinite(p.end) && p.end > p.start ? Math.min(p.end, p.start + SLOWEST * words.length) : p.start + 0.4 * words.length;
+    // a word's share of the phrase is its length: all a phrase's timing says is where it starts and ends
+    const total = words.reduce((n, w) => n + w.length + 1, 0);
+    let run = 0;
+    const timed = words.map(w => {
+      const at = p.start + ((end - p.start) * run) / total;
+      run += w.length + 1;
+      return { text: w, start: at, end: p.start + ((end - p.start) * run) / total };
+    });
+    const parts = Math.ceil(timed.length / longest);
+    const size = Math.ceil(timed.length / parts);
+    for (let i = 0; i < timed.length; i += size) {
+      const ws = timed.slice(i, i + size);
+      lines.push({ start: ws[0].start, end: ws[ws.length - 1].end, words: ws });
+    }
+  }
+  // the same line heard twice over, where two stretches of the recording met
+  return lines.filter((l, i) => i === 0 || l.start >= lines[i - 1].end - 0.5 || l.words.map(w => w.text).join(' ') !== lines[i - 1].words.map(w => w.text).join(' '));
+}
+
+// The words, with the chords on them; chords played between the lines get lines of their own.
+function lyricChart(heard, phrases) {
+  const lines = lyricLines(phrases);
+  if (!lines.length) return barChart(heard);
+  const { chords, beats, meter } = heard;
+  const beat = beats.length > 1 ? (beats[beats.length - 1] - beats[0]) / (beats.length - 1) : 0.5;
+  const bar = beat * meter;
+  const early = Math.min(0.25, beat / 2); // a chord often lands a moment before its word
+  const out = [];
+  let next = 0; // the first chord not yet written
+  let shown = ''; // the chord last written
+  let before = null;
+  const between = (until, gap) => {
+    const names = [];
+    while (next < chords.length && chords[next].start < until - early) {
+      if (chords[next].chord !== names[names.length - 1]) names.push(chords[next].chord);
+      next++;
+    }
+    const long = gap >= 2 * bar;
+    if (long && out.length) out.push('');
+    if (names.length && (long || names.length > 1)) {
+      if (!out.length && long) out.push('{comment: Intro}');
+      out.push(names.map(n => `[${n}]`).join(' '));
+      shown = names[names.length - 1];
+      if (long) out.push('');
+    }
+  };
+  for (const line of lines) {
+    between(line.start, before === null ? line.start - (chords[0] ? chords[0].start : 0) : line.start - before);
+    const marks = line.words.map(() => '');
+    while (next < chords.length && chords[next].start < line.end - early) {
+      const at = chords[next].start + early;
+      let w = line.words.findIndex(x => at < x.end);
+      if (w < 0) w = line.words.length - 1;
+      while (w < marks.length && marks[w]) w++;
+      if (w >= marks.length) break; // more chords than words: the rest go after the line
+      marks[w] = chords[next].chord;
+      next++;
+    }
+    if (!marks[0]) {
+      // a line begins with the chord that is sounding, as chord sheets do
+      const now = [...chords].reverse().find(c => c.start <= line.start + early && c.end > line.start);
+      if (now) marks[0] = now.chord;
+    }
+    out.push(line.words.map((w, i) => (marks[i] ? `[${marks[i]}]` : '') + w.text).join(' '));
+    shown = marks.filter(Boolean).pop() || shown;
+    before = line.end;
+  }
+  const rest = [];
+  for (; next < chords.length; next++) if (chords[next].chord !== (rest.length ? rest[rest.length - 1] : shown)) rest.push(chords[next].chord);
+  if (rest.length) out.push('', rest.map(n => `[${n}]`).join(' '));
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// A song for the library from what was heard.
+function songFrom(heard, { title = '', phrases = null } = {}) {
+  return {
+    title: title.trim() || 'Heard song',
+    artist: '',
+    key: heard.key,
+    capo: 0,
+    tempo: heard.tempo,
+    time: `${heard.meter}/4`,
+    tags: [],
+    copyright: '',
+    notes: 'Chords worked out by ear from a recording. Check them against the song.',
+    content: phrases && phrases.length ? lyricChart(heard, phrases) : barChart(heard),
+  };
+}
+
+// A title from a file's name: "03 - My_Song (live).mp3" gives "My Song (live)".
+function titleFromFile(name) {
+  return String(name || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ').replace(/^\s*\d{1,3}\s*[-.)]\s*/, '').replace(/\s+/g, ' ').trim();
+}
+return { clock, barChart, lyricLines, lyricChart, songFrom, titleFromFile };
+})();
+
+// ---- js/words.js
+__m["js/words.js"] = (() => {
+// The words of a song, heard by a speech model that runs on the device. The model (Whisper, through the
+// Transformers.js library) is fetched once from public hosts and kept by the browser; the recording itself
+// goes nowhere. Sung words over a band are hard for it, so what it gives is a draft to correct.
+const { inArtifact } = __m["js/platform.js"];
+const { resample, quietCuts } = __m["js/sound.js"];
+
+const LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
+const MODEL = 'onnx-community/whisper-base';
+const MODEL_SIZE = 'about 80 MB';
+
+const wordsAvailable = !inArtifact && typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof WebAssembly !== 'undefined';
+
+// The model has to be told the language: it does not work it out.
+const LANGUAGES = [
+  ['english', 'English'], ['tagalog', 'Tagalog (Filipino)'], ['spanish', 'Spanish'], ['portuguese', 'Portuguese'],
+  ['french', 'French'], ['german', 'German'], ['italian', 'Italian'], ['dutch', 'Dutch'], ['swedish', 'Swedish'],
+  ['polish', 'Polish'], ['russian', 'Russian'], ['ukrainian', 'Ukrainian'], ['greek', 'Greek'], ['turkish', 'Turkish'],
+  ['arabic', 'Arabic'], ['hebrew', 'Hebrew'], ['hindi', 'Hindi'], ['indonesian', 'Indonesian'], ['malay', 'Malay'],
+  ['vietnamese', 'Vietnamese'], ['thai', 'Thai'], ['chinese', 'Chinese'], ['japanese', 'Japanese'], ['korean', 'Korean'],
+  ['swahili', 'Swahili'],
+];
+
+// Runs apart from the page, so the page stays usable while it works.
+const SOURCE = `
+let hear = null;
+self.onmessage = async e => {
+  const m = e.data;
+  try {
+    if (m.type === 'load') {
+      const lib = await import(m.lib);
+      hear = await lib.pipeline('automatic-speech-recognition', m.model, {
+        dtype: 'q8',
+        progress_callback: p => { if (p.status === 'progress_total') self.postMessage({ type: 'loading', loaded: p.loaded, total: p.total }); },
+      });
+      self.postMessage({ type: 'ready' });
+    } else if (m.type === 'hear') {
+      const out = await hear(m.audio, { return_timestamps: true, task: 'transcribe', language: m.language });
+      self.postMessage({ type: 'heard', id: m.id, chunks: out.chunks || [], text: out.text || '' });
+    }
+  } catch (err) {
+    self.postMessage({ type: m.type === 'load' ? 'unloaded' : 'failed', id: m.id, message: String((err && err.message) || err) });
+  }
+};`;
+
+let worker = null;
+let loaded = null; // resolves once the model is in the worker
+
+function drop() {
+  if (worker) worker.terminate();
+  worker = null;
+  loaded = null;
+}
+
+function load(onLoading) {
+  if (loaded) return loaded;
+  const url = URL.createObjectURL(new Blob([SOURCE], { type: 'text/javascript' }));
+  const w = new Worker(url, { type: 'module' });
+  worker = w;
+  loaded = new Promise((resolve, reject) => {
+    const fail = message => { if (worker === w) drop(); reject(Object.assign(new Error(message || 'The speech model could not be loaded.'), { code: 'model' })); };
+    w.addEventListener('message', e => {
+      const m = e.data;
+      if (m.type === 'loading') onLoading(m.loaded, m.total);
+      else if (m.type === 'ready') resolve(w);
+      else if (m.type === 'unloaded') fail(m.message);
+    });
+    w.addEventListener('error', e => fail(e.message));
+    w.postMessage({ type: 'load', lib: LIB, model: MODEL });
+  });
+  loaded.catch(() => {});
+  return loaded;
+}
+
+// samples: one channel of sound. Gives [{ start, end, text }], the phrases heard with their times in seconds.
+// onProgress({ stage: 'model', loaded, total }) while the model is fetched, then ({ stage: 'words', done, of }).
+// Fails with code 'model' when the model cannot be loaded, 'stopped' when signal is aborted.
+async function hearWords(samples, rate, { language = 'english', onProgress = () => {}, signal } = {}) {
+  const stopped = () => Object.assign(new Error('stopped'), { code: 'stopped' });
+  if (signal && signal.aborted) throw stopped();
+  let giveUp;
+  const abort = new Promise((_, reject) => { giveUp = () => { drop(); reject(stopped()); }; });
+  abort.catch(() => {});
+  if (signal) signal.addEventListener('abort', giveUp, { once: true });
+  try {
+    onProgress({ stage: 'model', loaded: 0, total: 0 });
+    const w = await Promise.race([load((l, t) => onProgress({ stage: 'model', loaded: l, total: t })), abort]);
+    const sound = resample(samples, rate, 16000);
+    const cuts = quietCuts(sound, 16000);
+    const phrases = [];
+    let failures = 0, lastError = '';
+    for (let i = 0; i < cuts.length; i++) {
+      onProgress({ stage: 'words', done: i, of: cuts.length });
+      const from = cuts[i], to = i + 1 < cuts.length ? cuts[i + 1] : sound.length;
+      const piece = sound.slice(from, to);
+      const length = piece.length / 16000;
+      const reply = await Promise.race([new Promise(resolve => {
+        const on = e => {
+          if (e.data.id !== i || (e.data.type !== 'heard' && e.data.type !== 'failed')) return;
+          w.removeEventListener('message', on);
+          resolve(e.data);
+        };
+        w.addEventListener('message', on);
+        w.postMessage({ type: 'hear', id: i, audio: piece, language }, [piece.buffer]);
+      }), abort]);
+      if (reply.type === 'failed') { failures++; lastError = reply.message; continue; }
+      for (const c of reply.chunks) {
+        const [a, b] = c.timestamp || [];
+        if (typeof a !== 'number') continue;
+        phrases.push({ start: from / 16000 + a, end: from / 16000 + (typeof b === 'number' ? Math.min(b, length) : length), text: c.text });
+      }
+    }
+    onProgress({ stage: 'words', done: cuts.length, of: cuts.length });
+    if (failures === cuts.length) throw Object.assign(new Error(lastError || 'The speech model failed.'), { code: 'model' });
+    return phrases;
+  } finally {
+    if (signal) signal.removeEventListener('abort', giveUp);
+  }
+}
+return { MODEL_SIZE, wordsAvailable, LANGUAGES, hearWords };
+})();
+
+// ---- js/views/hearing.js
+__m["js/views/hearing.js"] = (() => {
+// Chords from a recording: choose a sound file, or let the app listen to a song as it plays (through the
+// microphone, or straight from a browser tab on a computer). The sound is worked on here on the device.
+// A pasted YouTube link cannot be turned into sound, so it leads to listening instead.
+const { esc, local } = __m["js/util.js"];
+const { hearChords, chordNow } = __m["js/hear.js"];
+const { decimator } = __m["js/sound.js"];
+const { songFrom, lyricLines, titleFromFile, clock } = __m["js/hearchart.js"];
+const { hearWords, wordsAvailable, LANGUAGES, MODEL_SIZE } = __m["js/words.js"];
+const { chartHtml, display, chordMapper } = __m["js/render.js"];
+const { toast, dialog } = __m["js/ui.js"];
+const { inArtifact } = __m["js/platform.js"];
+
+const LIMIT = 10 * 60; // seconds of sound taken from one song
+const KEPT_LANGUAGE = 'chordfolio.hear.language';
+const ACCEPT = 'audio/*,video/mp4,video/webm,.mp3,.m4a,.wav,.ogg,.oga,.flac,.aac,.opus,.mp4,.webm,.mov';
+
+const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
+const AudioCtx = typeof window !== 'undefined' ? window.AudioContext || window.webkitAudioContext : null;
+const canDecode = !!AudioCtx;
+const canMic = !inArtifact && !!AudioCtx && !!media && !!media.getUserMedia;
+// phones offer no way to hear another tab
+const canTab = !inArtifact && !!AudioCtx && !!media && !!media.getDisplayMedia && !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+
+// Sits in the sound's path and passes on what goes by, a little at a time.
+const TAP = `registerProcessor('chordfolio-tap', class extends AudioWorkletProcessor {
+  process(inputs) {
+    const ch = inputs[0];
+    if (ch && ch[0]) {
+      const n = ch[0].length, out = new Float32Array(n);
+      for (const c of ch) for (let i = 0; i < n; i++) out[i] += c[i] / ch.length;
+      this.port.postMessage(out, [out.buffer]);
+    }
+    return true;
+  }
+});`;
+
+async function decode(file) {
+  const data = await file.arrayBuffer();
+  const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  let ctx;
+  // asking for few samples a second keeps a long song small in memory; not every browser allows it
+  try { ctx = new Offline(1, 1, 16000); } catch { ctx = Offline ? new Offline(1, 1, 44100) : new AudioCtx(); }
+  const buf = await new Promise((resolve, reject) => {
+    const p = ctx.decodeAudioData(data, resolve, reject);
+    if (p && p.catch) p.catch(reject);
+  });
+  if (ctx.close) ctx.close().catch(() => {});
+  const n = Math.min(buf.length, Math.floor(LIMIT * buf.sampleRate));
+  const out = new Float32Array(n);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < n; i++) out[i] += d[i] / buf.numberOfChannels;
+  }
+  return { samples: out, rate: buf.sampleRate, cut: buf.length > n };
+}
+
+const looksLikeLink = q => /^(https?:\/\/)?[^\s/]+\.[a-z]{2,}(\/\S*)?$/i.test(q.trim());
+const asLink = q => (/^https?:\/\//i.test(q.trim()) ? q.trim() : 'https://' + q.trim());
+
+function mountHearing(card, ctx) {
+  let step = 'idle'; // idle, busy, live, result, words
+  let take = null; // { samples, rate } of the song in hand
+  let heard = null;
+  let phrases = null;
+  let title = '';
+  let live = null;
+  let wordsStop = null;
+  let note = ''; // html under the buttons while idle
+  let gone = false;
+
+  const head = `<h2 class="h2">Chords from a recording</h2>
+    <p class="muted">For a song you cannot find on the web. Chordfolio listens to it and writes down the beat, the key and the chords. The listening is done on this device: the recording is not sent anywhere.</p>`;
+
+  function draw() {
+    if (gone) return;
+    if (step === 'idle') {
+      card.innerHTML = `${head}
+        <div class="row-btns hear-row">
+          ${canDecode ? `<label class="btn primary"><input type="file" class="sr" id="hear-file" accept="${ACCEPT}">Choose a recording…</label>` : ''}
+          ${canMic ? '<button type="button" class="btn" data-act="mic">Listen with the microphone</button>' : ''}
+          ${canTab ? '<button type="button" class="btn" data-act="tab">Listen to a browser tab</button>' : ''}
+        </div>
+        ${inArtifact ? '<p class="hint">Listening to a song as it plays, and hearing its words, work on the website version of Chordfolio only.</p>' : `<form class="find-row hear-link">
+          <label class="sr" for="hear-url">A YouTube link</label>
+          <input id="hear-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Or paste a YouTube link">
+          <button class="btn">Use link</button>
+        </form>`}
+        <div class="hear-note" aria-live="polite">${note}</div>`;
+    } else if (step === 'busy') {
+      card.innerHTML = `${head}<p class="find-status busy hear-status">Reading the recording…</p><progress class="hear-bar" max="1" value="0"></progress>`;
+    } else if (step === 'live') {
+      card.innerHTML = `${head}
+        <div class="hear-live">
+          <p class="hear-now"><b class="hear-chord">·</b></p>
+          <p class="hear-meter"><span class="hear-time">0:00</span><span class="hear-level"><i></i></span></p>
+          <p class="hear-status" aria-live="polite">${live.source === 'tab' ? 'Listening to the tab. Play the song from its start, and press Stop when it ends.' : 'Listening. Play the song from its start, close to this device, and press Stop when it ends.'}</p>
+          <p class="row-btns"><button type="button" class="btn primary" data-act="stop">Stop and work out the chords</button><button type="button" class="btn ghost" data-act="cancel">Cancel</button></p>
+        </div>`;
+    } else if (step === 'result' || step === 'words') {
+      const song = songFrom(heard, { title, phrases });
+      const d = display({ id: '__heard', content: song.content, key: song.key, capo: 0 });
+      const html = chartHtml({ id: '__heard', content: song.content }, { mapChord: chordMapper(d, 'letters'), lyricsOnly: false, numbers: false, expandChorus: false });
+      const tuned = Math.abs(heard.tuning) >= 15 ? `tuned ${Math.abs(heard.tuning)} cents ${heard.tuning < 0 ? 'flat' : 'sharp'}` : '';
+      const facts = [`<b>Key of ${esc(heard.key)}</b>`, `${heard.tempo} beats a minute`, `${heard.meter}/4`, `${clock(heard.duration)} long`, tuned].filter(Boolean).join(' · ');
+      const names = [...new Set(heard.chords.map(c => c.chord))];
+      card.innerHTML = `${head}
+        <div class="hear-result">
+          <p class="hear-facts">${facts}</p>
+          <p class="hear-used"><span class="muted">Chords heard:</span> ${names.map(n => `<b>${esc(n)}</b>`).join(' ')}</p>
+          <label class="fld wide"><span>Title</span><input name="hear-title" autocomplete="off" value="${esc(title)}" placeholder="Name this song"></label>
+          ${step === 'words' ? `<p class="find-status busy hear-status">Getting ready to hear the words…</p><progress class="hear-bar" max="1" value="0"></progress>
+          <p class="row-btns"><button type="button" class="btn" data-act="words-stop">Stop hearing the words</button></p>` : `<p class="row-btns">
+            <button type="button" class="btn primary" data-act="add">Add to my songs</button>
+            <button type="button" class="btn" data-act="edit">Add and edit</button>
+            ${wordsAvailable && !phrases ? '<button type="button" class="btn" data-act="words">Hear the words too…</button>' : ''}
+            <button type="button" class="btn ghost" data-act="again">Start again</button>
+          </p>`}
+          <p class="hint">${phrases ? 'The words are a rough hearing and the chords sit where they seemed to change: correct both in the editor.' : 'Worked out by ear, so check it against the song. Quick changes and richer chords are the likeliest to be off. A stroke is a beat.'}${take && take.cut ? ` Only the first ${LIMIT / 60} minutes were used.` : ''}</p>
+          <div class="paste-out hear-pv"><div class="chart" style="--fs:16px">${html}</div></div>
+        </div>`;
+    }
+  }
+
+  const status = text => { const el = card.querySelector('.hear-status'); if (el) el.textContent = text; };
+  const bar = v => { const el = card.querySelector('.hear-bar'); if (el) el.value = v; };
+  function idle(html = '') { step = 'idle'; note = html; take = null; heard = null; phrases = null; draw(); }
+  const problem = text => `<p class="find-status bad">${text}</p>`;
+
+  async function work(sound, name) {
+    take = sound;
+    title = name;
+    phrases = null;
+    step = 'busy';
+    draw();
+    status('Finding the beat and the chords…');
+    let result = null;
+    try { result = await hearChords(sound.samples, sound.rate, { onProgress: bar }); } catch { result = null; }
+    if (gone) return;
+    if (!result) return idle(problem('No chords could be heard in that. It needs a few seconds at least of music with chords in it, loud enough to hear.'));
+    heard = result;
+    step = 'result';
+    draw();
+  }
+
+  async function openFile(file) {
+    if (!file) return;
+    if (file.size > 400e6) return idle(problem('That file is too large to open here. Try a shorter or smaller recording.'));
+    step = 'busy';
+    draw();
+    let sound;
+    try { sound = await decode(file); } catch {
+      if (gone) return;
+      return idle(problem(`“${esc(file.name)}” could not be read as sound. MP3, M4A, WAV, OGG and FLAC recordings work in most browsers.`));
+    }
+    if (gone) return;
+    await work(sound, titleFromFile(file.name));
+  }
+
+  async function listen(source) {
+    let stream;
+    try {
+      const plain = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+      stream = source === 'tab' ? await media.getDisplayMedia({ video: true, audio: plain }) : await media.getUserMedia({ audio: plain });
+    } catch (e) {
+      if (gone) return;
+      const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+      if (source === 'tab') return idle(denied ? '' : problem('This browser could not share a tab. Use the microphone instead.'));
+      return idle(problem(denied ? 'The microphone is not allowed for this site. Allow it in the browser’s site settings, then try again.' : 'No microphone was found on this device.'));
+    }
+    const end = () => stream.getTracks().forEach(t => t.stop());
+    if (gone) return end();
+    if (!stream.getAudioTracks().length) {
+      end();
+      return idle(problem('No sound came with that. Choose a <b>browser tab</b> (not a window or the whole screen) and keep <b>Also share tab audio</b> switched on.'));
+    }
+    const ac = new AudioCtx();
+    const factor = Math.max(1, Math.round(ac.sampleRate / 16000));
+    const down = decimator(factor);
+    const rate = ac.sampleRate / factor;
+    const session = { source, stream, ac, rate, pieces: [], count: 0, peak: 0, since: Date.now(), timer: 0, node: null };
+    live = session;
+    const tap = piece => {
+      if (live !== session) return;
+      for (let i = 0; i < piece.length; i += 8) { const v = Math.abs(piece[i]); if (v > session.peak) session.peak = v; }
+      const d = down(piece);
+      if (d.length) { session.pieces.push(d); session.count += d.length; }
+      if (session.count >= LIMIT * rate) finish(true);
+    };
+    try {
+      await ac.resume();
+      const from = ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+      const mute = ac.createGain();
+      mute.gain.value = 0;
+      mute.connect(ac.destination);
+      try {
+        const url = URL.createObjectURL(new Blob([TAP], { type: 'text/javascript' }));
+        await ac.audioWorklet.addModule(url);
+        URL.revokeObjectURL(url);
+        session.node = new AudioWorkletNode(ac, 'chordfolio-tap');
+        session.node.port.onmessage = e => tap(e.data);
+      } catch {
+        // older browsers: the earlier way of tapping sound
+        session.node = ac.createScriptProcessor(4096, 1, 1);
+        session.node.onaudioprocess = e => tap(Float32Array.from(e.inputBuffer.getChannelData(0)));
+      }
+      from.connect(session.node);
+      session.node.connect(mute);
+    } catch {
+      end();
+      ac.close().catch(() => {});
+      live = null;
+      return idle(problem('Listening could not start in this browser.'));
+    }
+    if (gone || live !== session) { end(); ac.close().catch(() => {}); return; }
+    stream.getTracks().forEach(t => t.addEventListener('ended', () => { if (live === session) finish(true); }));
+    step = 'live';
+    draw();
+    session.timer = setInterval(() => {
+      if (live !== session) return;
+      const secs = session.count / rate;
+      const $t = card.querySelector('.hear-time'), $l = card.querySelector('.hear-level i'), $c = card.querySelector('.hear-chord');
+      if ($t) $t.textContent = clock(secs);
+      if ($l) $l.style.width = `${Math.min(100, Math.round(Math.sqrt(session.peak) * 100))}%`;
+      if (Date.now() - session.since > 6000 && secs > 5 && session.loudest < 0.003) status('Nothing can be heard yet. Is the song playing, and is the sound shared or the microphone allowed?');
+      session.loudest = Math.max(session.loudest || 0, session.peak);
+      session.peak = 0;
+      // the chord in the last second or so
+      const want = Math.floor(rate * 0.8);
+      const tail = new Float32Array(want);
+      let at = want;
+      for (let i = session.pieces.length - 1; i >= 0 && at > 0; i--) {
+        const p = session.pieces[i], n = Math.min(at, p.length);
+        tail.set(p.subarray(p.length - n), at - n);
+        at -= n;
+      }
+      if ($c && at === 0) $c.textContent = chordNow(tail, rate) || '·';
+    }, 400);
+  }
+
+  function hush() {
+    const s = live;
+    live = null;
+    if (!s) return null;
+    clearInterval(s.timer);
+    s.stream.getTracks().forEach(t => t.stop());
+    try { s.node.disconnect(); } catch { /* already gone */ }
+    s.ac.close().catch(() => {});
+    return s;
+  }
+
+  function finish(wanted) {
+    const s = hush();
+    if (!s || gone) return;
+    if (!wanted) return idle();
+    const samples = new Float32Array(s.count);
+    let at = 0;
+    for (const p of s.pieces) { samples.set(p, at); at += p.length; }
+    if (s.count < 8 * s.rate) return idle(problem('That was too short to tell. Let it listen for at least ten seconds; a whole verse and chorus is better.'));
+    const when = new Date();
+    work({ samples, rate: s.rate }, `Heard ${when.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, ${when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`);
+  }
+
+  function useLink(text) {
+    const q = text.trim();
+    if (!q) return;
+    if (!looksLikeLink(q)) { note = problem('That does not look like a link. Paste the address of the video, starting with https://'); draw(); return; }
+    const href = esc(asLink(q));
+    const how = canTab
+      ? `<ol class="hear-steps"><li><a href="${href}" target="_blank" rel="noopener">Open the video ↗</a> in another tab, and pause it at the start.</li><li>Come back here and press <b>Listen to a browser tab</b>. Pick the video’s tab and keep <b>Also share tab audio</b> switched on.</li><li>Play the video. Press <b>Stop</b> here when the song ends.</li></ol>`
+      : `<ol class="hear-steps"><li>Play <a href="${href}" target="_blank" rel="noopener">the video ↗</a> on another device or through a speaker.</li><li>Press <b>Listen with the microphone</b> here, with this device close to the sound.</li><li>Press <b>Stop</b> when the song ends.</li></ol>`;
+    note = `<div class="hear-how"><p><b>Chordfolio cannot take the sound out of a link.</b> YouTube does not allow its videos to be downloaded, and a web page is not able to. What it can do is listen while the video plays:</p>${how}</div>`;
+    draw();
+  }
+
+  async function words() {
+    const kept = local.get(KEPT_LANGUAGE, 'english');
+    const r = await dialog({
+      title: 'Hear the words too',
+      body: `<p>A speech model listens for the singing and writes down what it hears, then the chords are put on the words. It runs on this device.</p>
+        <ul class="hear-terms"><li>The model is downloaded once (${MODEL_SIZE}). On mobile data that may cost you.</li><li>A whole song takes a few minutes, longer on a phone.</li><li>Sung words over music come out rough, and some will be wrong or missing. Expect to correct them.</li></ul>
+        <label class="fld"><span>Language of the song</span><select name="language">${LANGUAGES.map(([v, l]) => `<option value="${v}"${v === kept ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`,
+      actions: [{ label: 'Download and listen', value: 'go', kind: 'primary' }],
+      collect: d => d.querySelector('[name=language]').value,
+    });
+    if (!r || gone || step !== 'result') return;
+    local.set(KEPT_LANGUAGE, r.data);
+    step = 'words';
+    draw();
+    const stopper = new AbortController();
+    wordsStop = () => stopper.abort();
+    try {
+      const found = await hearWords(take.samples, take.rate, {
+        language: r.data,
+        signal: stopper.signal,
+        onProgress: p => {
+          if (p.stage === 'model') {
+            status(p.total ? `Downloading the speech model: ${Math.round(p.loaded / 1e6)} of ${Math.round(p.total / 1e6)} MB` : 'Getting the speech model…');
+            bar(p.total ? (0.3 * p.loaded) / p.total : 0);
+          } else {
+            status(`Hearing the words: part ${Math.min(p.of, p.done + 1)} of ${p.of}`);
+            bar(0.3 + (0.7 * p.done) / p.of);
+          }
+        },
+      });
+      if (gone) return;
+      wordsStop = null;
+      step = 'result';
+      if (lyricLines(found).length) {
+        phrases = found;
+        draw();
+        toast('Words added. Check them against the song');
+      } else {
+        draw();
+        toast('No words could be heard in that recording');
+      }
+    } catch (e) {
+      if (gone) return;
+      wordsStop = null;
+      step = 'result';
+      draw();
+      if (!e || e.code !== 'stopped') toast(navigator.onLine === false ? 'You are offline: the speech model could not be downloaded' : 'The speech model could not be run in this browser');
+    }
+  }
+
+  function keep(edit) {
+    const song = songFrom(heard, { title, phrases });
+    if (edit) {
+      ctx.setDraft(song);
+      idle();
+      ctx.navigate('new');
+      return;
+    }
+    const id = ctx.store.saveSong({ ...song, id: null });
+    idle();
+    toast(`Added “${song.title}”`);
+    ctx.navigate('song-' + id);
+  }
+
+  card.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'mic' || act === 'tab') listen(act);
+    else if (act === 'stop') finish(true);
+    else if (act === 'cancel') finish(false);
+    else if (act === 'add') keep(false);
+    else if (act === 'edit') keep(true);
+    else if (act === 'again') idle();
+    else if (act === 'words') words();
+    else if (act === 'words-stop' && wordsStop) wordsStop();
+  });
+  card.addEventListener('change', e => {
+    if (e.target.id === 'hear-file') { const f = e.target.files[0]; e.target.value = ''; openFile(f); }
+  });
+  card.addEventListener('input', e => { if (e.target.name === 'hear-title') title = e.target.value; });
+  card.addEventListener('submit', e => {
+    e.preventDefault();
+    if (e.target.classList.contains('hear-link')) useLink(card.querySelector('#hear-url').value);
+  });
+
+  draw();
+  return {
+    // a recording dropped on the page; says whether it was taken
+    take(file) {
+      if (!canDecode || (step !== 'idle' && step !== 'result')) return false;
+      openFile(file);
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return true;
+    },
+    destroy() {
+      gone = true;
+      hush();
+      if (wordsStop) wordsStop();
+    },
+  };
+}
+return { mountHearing };
+})();
+
 // ---- js/views/importer.js
 __m["js/views/importer.js"] = (() => {
-// Bringing songs in: find one on the web, paste a chord sheet, or open ChordPro/text files and backups.
+// Bringing songs in: find one on the web, hear one from a recording, paste a chord sheet, or open
+// ChordPro/text files and backups.
 const { esc, plural, debounce } = __m["js/util.js"];
 const { analyzeText } = __m["js/importtext.js"];
 const { parseKey } = __m["js/music.js"];
 const { chartHtml, display, chordMapper } = __m["js/render.js"];
 const { toast, confirmDialog } = __m["js/ui.js"];
 const { mountWebFind, mountBrowserButton } = __m["js/views/webfind.js"];
+const { mountHearing } = __m["js/views/hearing.js"];
 
 const FORMAT_NOTE = {
   chordpro: 'Reads as ChordPro: chords in square brackets.',
@@ -5868,6 +7217,7 @@ function mountImport(el, ctx) {
     <h1 class="h1">Import songs</h1>
     <section class="card find"></section>
     <section class="card bmk"></section>
+    <section class="card hear"></section>
 
     <section class="card paste">
       <h2 class="h2">Paste a chord sheet</h2>
@@ -5913,6 +7263,8 @@ function mountImport(el, ctx) {
 
   const webFind = mountWebFind(el.querySelector('.find'), ctx);
   mountBrowserButton(el.querySelector('.bmk'));
+  const hearing = mountHearing(el.querySelector('.hear'), ctx);
+  const isSound = f => /^(audio|video)\//.test(f.type) || /\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|mp4|webm|mov)$/i.test(f.name);
 
   function pastedBackup(text) {
     if (!/^\s*\{/.test(text)) return null;
@@ -6027,6 +7379,9 @@ function mountImport(el, ctx) {
   }
 
   async function openFiles(files) {
+    // a recording goes to be listened to
+    const sound = [...files].find(isSound);
+    if (sound) { if (!hearing.take(sound)) toast('Finish with the recording in hand first'); return; }
     const list = [...files].filter(f => f.size < 3e6);
     if (!list.length) return;
     const songs = [];
@@ -6075,7 +7430,7 @@ function mountImport(el, ctx) {
 
   return {
     update(what) { if (webFind.update) webFind.update(what); },
-    destroy() { webFind.destroy(); },
+    destroy() { webFind.destroy(); hearing.destroy(); },
   };
 }
 return { mountImport };

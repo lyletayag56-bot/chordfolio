@@ -22,6 +22,9 @@ set lists for services, rehearsals and gigs.
   **Add to Chordfolio** button for the bookmarks bar, which sends the song from the page you have open.
   Pasting a chord sheet and opening ChordPro or text files (`.cho`, `.chordpro`, `.crd`, `.pro`, `.txt`) work
   everywhere. A sheet that names a capo ("Capo: 2nd fret") is read as the shapes played with it.
+- **Chords from a recording.** For a song that is on no chord site: choose a sound file, or let Chordfolio listen
+  while the song plays, and it writes down the beat, the key and the chords. It can then listen for the words
+  and put the chords on them. See "Chords from a recording" below for how well this works.
 - **Shared library.** On the website version, several devices can keep one library: your own phone and
   computer, or a whole band. Start one in Settings with a name and a password, then join it from the other
   devices with the same two. A song added, changed or removed on one device shows on the others within a second
@@ -71,6 +74,39 @@ take access back from one device short of starting a new library with a new pass
 cannot be recovered. The newest change to a song wins when two devices change it at once. A device's own library
 is kept apart and comes back when it leaves the shared one.
 
+## Chords from a recording
+
+On the Import screen, **Choose a recording** takes an MP3, M4A, WAV, OGG or FLAC file (or a video file with
+sound). **Listen with the microphone** hears a song playing in the room, and on a computer **Listen to a browser
+tab** hears a tab directly, which is the cleanest way to take a song from a video site: open the video in another
+tab, pick that tab, and keep "Also share tab audio" switched on. Up to ten minutes are used.
+
+A pasted YouTube link is answered with these steps and not with a download. A web page cannot fetch the sound
+behind such a link, and YouTube's terms do not allow downloading; Chordfolio does not try to.
+
+The listening is done on the device (`src/js/hear.js`); the recording is not sent anywhere. It finds the beat,
+measures how strongly each of the twelve notes sounds during each beat, and picks the run of major and minor
+chords that fits best, then works out the bars and the key and listens for sevenths. The result is a chart of
+bars, a stroke to a beat, with each chord where it changes:
+
+    |[G]/ / / / |/ / / / |[C]/ / [D]/ / |[G]/ / / / |
+
+**How right it is.** Marked against recordings whose chords are known: on ten clips of plainly strummed guitar
+(rock and singer-songwriter playing from the GuitarSet collection) it named the right chord 88% of the time and
+found the tempo on eight of ten. On ten clips of jazz comping, with richer and rootless chords, it was right
+under half the time. On the made-up band the tests use it is right throughout. It has not been marked against
+full band recordings with singing, which are harder than a single guitar. Expect to correct quick changes, and
+chords richer than major, minor and sevenths; slash chords, sus and diminished chords are not heard at all.
+
+**The words.** **Hear the words too** runs a speech model (Whisper, base size, through Transformers.js) on the
+device. The model is fetched once from jsdelivr.net and huggingface.co, about 80 MB, and kept by the browser;
+after that a song takes a few minutes. You say what language the song is in. Sung words over a band come out
+rough, with wrong and missing words, and the model can only say when a phrase starts and ends, so chords are
+placed on words by estimate. Lines it makes up over music with no singing ("Thank you.", "[MUSIC PLAYING]")
+are left out where they can be told. Treat the result as a first draft for the editor.
+
+Reading a sound file for its chords works inside a Claude artifact too. Listening and the words do not.
+
 ## Files
 
 - `index.html` is the whole app as served on the web, built from `src/`. `sw.js` keeps an offline copy;
@@ -78,12 +114,14 @@ is kept apart and comes back when it leaves the shared one.
 - `src/js/` holds the code as ES modules: `music.js` (keys, chords, transposing), `chordpro.js` (reading and
   writing ChordPro and chords-over-words text), `importtext.js`, `webimport.js` (reading search and song pages),
   `relay.js` (fetching them), `share.js`, `sync.js`, `vault.js` and `schnorr.js` (the shared library: joining,
-  keeping in step, encrypting, signing), `search.js`, `library.js` (the starter songs and
+  keeping in step, encrypting, signing), `hear.js`, `sound.js`, `hearchart.js` and `words.js` (chords and words from a
+  recording), `search.js`, `library.js` (the starter songs and
   sample sets), `store.js` (saving), `diagrams.js`, `render.js`, and `views/` for each screen. `src/app.css` is
   the stylesheet and `src/page.html` the page around them.
 - `relay/worker.js` is the relay described above. It is not part of the page; it is copied into Cloudflare.
 - `test/fixtures.mjs` holds made-up search and song pages in the shape the real sites use, for the tests.
   `test/fakerelay.mjs` is a stand-in for a public store, so the tests never touch a real one.
+  `test/synth.mjs` plays a made-up band, so the hearing can be tested on sound whose chords are known.
 - `build.mjs` joins them into `index.html`, `sw.js`, `manifest.webmanifest` and `dist/artifact.html` (the same app
   as one self-contained page, for publishing as a Claude artifact).
 

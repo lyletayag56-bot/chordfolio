@@ -103,18 +103,20 @@ function lyricLine(line, opts) {
     const text = seg.lyric === '' ? '' : esc(seg.lyric);
     return `<span class="sg${seg.chord ? ' hc' : ''}">${top || '<b class="ch e"></b>'}<span class="ly">${text || (seg.chord ? '&#8203;' : '')}</span></span>`;
   };
-  // keep the pieces of one word together so a line never wraps inside a word
+  // bars of beats (| / / / / |) are set evenly, so that the bars line up down the page
+  const bars = /^[\s|/.]*$/.test(line.segments.map(s => s.lyric).join(''));
+  // keep the pieces of one word together so a line never wraps inside a word (nor inside a bar)
   let out = '';
   let group = [];
   words.forEach((seg, i) => {
     group.push(seg);
     const next = words[i + 1];
-    const endsWord = !next || seg.lyric === '' || /\s$/.test(seg.lyric) || /^\s/.test(next.lyric);
+    const endsWord = bars ? !next || (next.lyric.startsWith('|') && !!words[i + 2]) : !next || seg.lyric === '' || /\s$/.test(seg.lyric) || /^\s/.test(next.lyric);
     if (!endsWord) return;
     out += group.length > 1 ? `<span class="wd">${group.map(segHtml).join('')}</span>` : segHtml(group[0]);
     group = [];
   });
-  return `<div class="ln wc">${out}</div>`;
+  return `<div class="ln wc${bars ? ' bars' : ''}">${out}</div>`;
 }
 
 function linesHtml(lines, opts) {

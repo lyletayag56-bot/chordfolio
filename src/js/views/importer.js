@@ -1,10 +1,12 @@
-// Bringing songs in: find one on the web, paste a chord sheet, or open ChordPro/text files and backups.
+// Bringing songs in: find one on the web, hear one from a recording, paste a chord sheet, or open
+// ChordPro/text files and backups.
 import { esc, plural, debounce } from '../util.js';
 import { analyzeText } from '../importtext.js';
 import { parseKey } from '../music.js';
 import { chartHtml, display, chordMapper } from '../render.js';
 import { toast, confirmDialog } from '../ui.js';
 import { mountWebFind, mountBrowserButton } from './webfind.js';
+import { mountHearing } from './hearing.js';
 
 const FORMAT_NOTE = {
   chordpro: 'Reads as ChordPro: chords in square brackets.',
@@ -23,6 +25,7 @@ export function mountImport(el, ctx) {
     <h1 class="h1">Import songs</h1>
     <section class="card find"></section>
     <section class="card bmk"></section>
+    <section class="card hear"></section>
 
     <section class="card paste">
       <h2 class="h2">Paste a chord sheet</h2>
@@ -68,6 +71,8 @@ export function mountImport(el, ctx) {
 
   const webFind = mountWebFind(el.querySelector('.find'), ctx);
   mountBrowserButton(el.querySelector('.bmk'));
+  const hearing = mountHearing(el.querySelector('.hear'), ctx);
+  const isSound = f => /^(audio|video)\//.test(f.type) || /\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|mp4|webm|mov)$/i.test(f.name);
 
   function pastedBackup(text) {
     if (!/^\s*\{/.test(text)) return null;
@@ -182,6 +187,9 @@ export function mountImport(el, ctx) {
   }
 
   async function openFiles(files) {
+    // a recording goes to be listened to
+    const sound = [...files].find(isSound);
+    if (sound) { if (!hearing.take(sound)) toast('Finish with the recording in hand first'); return; }
     const list = [...files].filter(f => f.size < 3e6);
     if (!list.length) return;
     const songs = [];
@@ -230,6 +238,6 @@ export function mountImport(el, ctx) {
 
   return {
     update(what) { if (webFind.update) webFind.update(what); },
-    destroy() { webFind.destroy(); },
+    destroy() { webFind.destroy(); hearing.destroy(); },
   };
 }

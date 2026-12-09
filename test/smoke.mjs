@@ -5,12 +5,14 @@
 // Needs Playwright (require('playwright')) and a build (node build.mjs).
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { pageFor, prePage } from './fixtures.mjs';
 import { FakeRelay } from './fakerelay.mjs';
+import { band, wavBytes } from './synth.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
@@ -39,7 +41,13 @@ const site = createServer((req, res) => { res.writeHead(200, { 'content-type': '
 await new Promise(r => site.listen(0, '127.0.0.1', r));
 const siteBase = `http://localhost:${site.address().port}/`;
 
-const browser = await chromium.launch();
+// a made-up band playing in G, as a sound file and as what the stand-in microphone hears
+const soundDir = mkdtempSync(join(tmpdir(), 'chordfolio-'));
+const played = band('G G C G G G D D Em C G D G C G G'.split(' '), { bpm: 100, rate: 48000 });
+const recording = join(soundDir, 'My_Tune.wav');
+writeFileSync(recording, wavBytes(played.samples, played.rate));
+
+const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${recording}`] });
 const problems = [];
 let step = '';
 async function open(options = {}, init) {
@@ -336,6 +344,99 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await context.close();
 }
 
+// ---- chords from a recording -------------------------------------------------------------------
+{
+  step = 'chords from a sound file';
+  const { context, page } = await open({ permissions: ['microphone'] });
+  await context.route(/jsdelivr|huggingface/, r => r.abort()); // the speech model is not fetched in this walk
+  await page.goto(base + '#import');
+  await page.waitForSelector('.hear .hear-row');
+  assert.deepEqual(await page.$$eval('.hear .hear-row .btn', bs => bs.map(b => b.textContent.trim())), ['Choose a recording…', 'Listen with the microphone', 'Listen to a browser tab']);
+  // a link cannot be turned into sound: it says so, and how to listen instead
+  await page.fill('#hear-url', 'youtube.com/watch?v=abc123');
+  await page.click('.hear-link button');
+  assert.match(await page.textContent('.hear-how'), /cannot take the sound out of a link/);
+  assert.equal(await page.getAttribute('.hear-how a', 'href'), 'https://youtube.com/watch?v=abc123');
+  await page.fill('#hear-url', 'not a link');
+  await page.click('.hear-link button');
+  assert.match(await page.textContent('.hear-note'), /does not look like a link/);
+  // a file that is not sound
+  await page.setInputFiles('#hear-file', { name: 'notes.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('this is not sound') });
+  await page.waitForSelector('.hear-note .bad');
+  assert.match(await page.textContent('.hear-note'), /could not be read as sound/);
+  // the band
+  await page.setInputFiles('#hear-file', recording);
+  await page.waitForSelector('.hear-result', { timeout: 60000 });
+  assert.match(await page.textContent('.hear-facts'), /Key of G · 100 beats a minute · 4\/4/);
+  assert.equal((await page.textContent('.hear-used')).replace(/\s+/g, ' ').trim(), 'Chords heard: G C D Em');
+  assert.equal(await page.inputValue('[name=hear-title]'), 'My Tune');
+  assert.equal(await page.locator('.hear-pv .ln.bars').count() >= 4, true);
+  assert.ok(await page.isVisible('[data-act=words]'));
+  await page.locator('.hear').scrollIntoViewIfNeeded();
+  await shot(page, 'desktop-heard');
+  // the speech model cannot be reached here: it says so and keeps the chords
+  await page.click('[data-act=words]');
+  await page.waitForSelector('#dlg[open]');
+  assert.match(await page.textContent('#dlg'), /downloaded once/);
+  await page.selectOption('#dlg [name=language]', 'tagalog');
+  await page.click('#dlg button[value=go]');
+  await page.waitForFunction(() => /speech model could not/.test(document.getElementById('toast').textContent), null, { timeout: 20000 });
+  await page.waitForSelector('[data-act=add]');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('chordfolio.hear.language'))), 'tagalog');
+  await page.fill('[name=hear-title]', 'Tune in G');
+  await page.click('[data-act=add]');
+  await page.waitForFunction(() => location.hash.startsWith('#song-'));
+  await page.waitForSelector('.song .chart .ln.bars');
+  assert.match(await page.textContent('.song'), /Tune in G/);
+  assert.equal((await page.textContent('.song .chart .ch:not(.e)')).trim(), 'G');
+  await shot(page, 'desktop-heard-song');
+  await context.close();
+}
+{
+  step = 'chords by listening';
+  const { context, page } = await open({ permissions: ['microphone'] });
+  await page.goto(base + '#import');
+  await page.click('[data-act=mic]');
+  await page.waitForSelector('.hear-live');
+  // the chord of the moment shows while it listens
+  await page.waitForFunction(() => /^[A-G]/.test(document.querySelector('.hear-chord').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('.hear-time').textContent >= '0:20', null, { timeout: 40000 });
+  await shot(page, 'desktop-listening');
+  await page.click('[data-act=stop]');
+  await page.waitForSelector('.hear-result', { timeout: 60000 });
+  assert.match(await page.textContent('.hear-facts'), /Key of G · 100 beats a minute/);
+  assert.match(await page.inputValue('[name=hear-title]'), /^Heard /);
+  // cancelling leaves nothing behind, and too short a listen says so
+  await page.click('[data-act=again]');
+  await page.click('[data-act=mic]');
+  await page.waitForSelector('.hear-live');
+  await page.click('[data-act=cancel]');
+  await page.waitForSelector('.hear .hear-row');
+  await page.click('[data-act=mic]');
+  await page.waitForSelector('.hear-live');
+  await page.waitForTimeout(1500);
+  await page.click('[data-act=stop]');
+  await page.waitForSelector('.hear-note .bad');
+  assert.match(await page.textContent('.hear-note'), /too short/);
+  await context.close();
+}
+{
+  step = 'chords from a recording on a phone';
+  const { context, page } = await open({ ...devices['iPhone 13'], permissions: ['microphone'] });
+  await page.goto(base + '#import');
+  await page.waitForSelector('.hear .hear-row');
+  assert.deepEqual(await page.$$eval('.hear .hear-row .btn', bs => bs.map(b => b.textContent.trim())), ['Choose a recording…', 'Listen with the microphone']);
+  await page.fill('#hear-url', 'https://youtu.be/abc123');
+  await page.click('.hear-link button');
+  assert.match(await page.textContent('.hear-how'), /another device or through a speaker/);
+  await page.setInputFiles('#hear-file', recording);
+  await page.waitForSelector('.hear-result', { timeout: 60000 });
+  await page.locator('.hear').scrollIntoViewIfNeeded();
+  await shot(page, 'phone-heard');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'nothing wider than the phone');
+  await context.close();
+}
+
 // ---- dark, 720 px ----------------------------------------------------------------------------
 {
   step = 'dark 720';
@@ -561,12 +662,23 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await page.waitForFunction(() => window.__docs.get('data/users/u123/prefs')?.instrument === 'piano', null, { timeout: 3000 });
   await page.click('[data-act=backup]');
   await page.waitForFunction(() => /\.json$/.test(window.__saved || ''), null, { timeout: 3000 });
+  // a recording can be read for its chords here too; listening and the words need the website
+  await go(page, 'import');
+  await page.waitForSelector('.hear .hear-row');
+  assert.deepEqual(await page.$$eval('.hear .hear-row .btn', bs => bs.map(b => b.textContent.trim())), ['Choose a recording…']);
+  assert.equal(await page.locator('#hear-url').count(), 0);
+  await page.setInputFiles('#hear-file', recording);
+  await page.waitForSelector('.hear-result', { timeout: 60000 });
+  assert.equal(await page.locator('[data-act=words]').count(), 0);
+  await page.click('[data-act=add]');
+  await page.waitForFunction(() => [...window.__docs.values()].some(d => d && d.title === 'My Tune'), null, { timeout: 5000 });
   await context.close();
 }
 
 await browser.close();
 server.close();
 site.close();
+rmSync(soundDir, { recursive: true, force: true });
 if (problems.length) {
   console.log(problems.join('\n'));
   process.exitCode = 1;
