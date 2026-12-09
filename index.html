@@ -6031,6 +6031,13 @@ function mountWebFind(card, ctx) {
   function add(song, url) {
     const { id, had } = addWebSongOnce(ctx, song);
     added.set(url, id);
+    // the song is in: the search has done its work, so the list closes and the box is empty for the next one
+    if (!had) {
+      results = null;
+      shownFor = '';
+      $q.value = '';
+      status('');
+    }
     remember();
     renderResults();
     toast(had ? `“${song.title}” is already in your songs` : `Added “${song.title}”`, { action: 'Open', onAction: () => ctx.navigate('song-' + id) });
