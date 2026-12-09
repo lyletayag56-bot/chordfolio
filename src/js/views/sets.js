@@ -389,6 +389,9 @@ export function mountSet(el, ctx, setId) {
     },
     destroy() {
       saveNotes.flush();
+      el.removeEventListener('click', onClick);
+      el.removeEventListener('change', onChange);
+      el.removeEventListener('keydown', onKey);
     },
   };
 }

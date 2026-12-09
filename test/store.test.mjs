@@ -145,3 +145,17 @@ test('changes made while loading are applied on top of what is saved', async () 
   assert.equal(other.song('pd-clementine').notes, 'Slow last verse');
   assert.equal(other.set(setId).name, 'Rehearsal');
 });
+
+test('rows a fault left in sets (a web result\'s place in its list, kept as a song) are left out', async () => {
+  window.claude = { use: async name => (name === 'db' ? db : name === 'user' ? { id: async () => 'u1' } : null) };
+  const store = createStore({ today: new Date(2026, 11, 8) });
+  store.start();
+  await wait(30);
+  const id = 'set-sunday-ab12';
+  await db.doc(P + 'sets/' + id).set({ id, name: 'Sunday', date: '', notes: '', items: [{ id: 'i1', songId: 'pd-clementine' }, { id: 'i2', songId: '0' }, { id: 'i3', songId: 'no-such-song-zz99' }, { id: 'i4', songId: '12' }], createdAt: 1, updatedAt: 1 });
+  await wait(30);
+  assert.deepEqual(store.set(id).items.map(i => i.songId), ['pd-clementine', 'no-such-song-zz99'], 'a song that is only missing keeps its row');
+  store.patchSet(id, { notes: 'Bring capos' });
+  await wait(40);
+  assert.deepEqual(db.data.get(P + 'sets/' + id).items.map(i => i.songId), ['pd-clementine', 'no-such-song-zz99'], 'and they are gone from the saved set once it changes');
+});

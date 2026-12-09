@@ -148,7 +148,7 @@ export function mountImport(el, ctx) {
     analyze();
   }
 
-  el.addEventListener('click', e => {
+  const onClick = e => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     if (b.dataset.act === 'save') {
@@ -168,7 +168,8 @@ export function mountImport(el, ctx) {
       const data = pastedBackup($text.value);
       if (data) restoreBackup(data);
     } else if (b.dataset.act === 'clear') clear();
-  });
+  };
+  el.addEventListener('click', onClick);
 
   async function restoreBackup(data) {
     const nSongs = (data.songs || []).filter(s => s && !s.deleted).length;
@@ -238,6 +239,6 @@ export function mountImport(el, ctx) {
 
   return {
     update(what) { if (webFind.update) webFind.update(what); },
-    destroy() { webFind.destroy(); hearing.destroy(); },
+    destroy() { webFind.destroy(); hearing.destroy(); el.removeEventListener('click', onClick); },
   };
 }

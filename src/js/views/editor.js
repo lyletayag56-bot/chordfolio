@@ -216,7 +216,7 @@ export function mountEditor(el, ctx, id) {
     if (newId) ctx.navigate('song-' + newId);
   }
 
-  el.addEventListener('click', async e => {
+  const onClick = async e => {
     const ins = e.target.closest('[data-ins]');
     if (ins) { insert(ins.dataset.ins); return; }
     const b = e.target.closest('[data-act]');
@@ -242,7 +242,8 @@ export function mountEditor(el, ctx, id) {
       local.remove(draftKey(id));
       $draft.hidden = true;
     }
-  });
+  };
+  el.addEventListener('click', onClick);
 
   const onKey = e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
@@ -270,6 +271,7 @@ export function mountEditor(el, ctx, id) {
     },
     destroy() {
       saveDraft.flush();
+      el.removeEventListener('click', onClick);
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('beforeunload', onUnload);
     },

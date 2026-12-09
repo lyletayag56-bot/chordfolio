@@ -181,6 +181,8 @@ export function mountPlay(el, ctx, setId) {
       document.removeEventListener('visibilitychange', onVisible);
       el.removeEventListener('click', onClick);
       el.removeEventListener('change', onChange);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchend', onTouchEnd);
     },
   };
 }

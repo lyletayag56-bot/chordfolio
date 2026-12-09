@@ -312,9 +312,20 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await shot(page, 'web-results');
 
   step = 'one-press add';
-  await page.locator('.wr-row').first().locator('[data-add]').click();
+  // with a set looked at just before: adding a song from the web must leave that set alone
+  await go(page, 'set-sample-sunday');
+  await page.waitForSelector('ol.items li.it');
+  const setBefore = await page.locator('ol.items li.it .it-t').allTextContents();
+  await go(page, 'import');
+  await page.waitForSelector('.wr-row');
+  await page.locator('.wr-row').first().locator('[data-web-add]').click();
   await page.waitForSelector('.wr-row a[href^="#song-red-river-valley"]');
   assert.match(await page.locator('#toast').textContent(), /Added “Red River Valley”/);
+  await go(page, 'set-sample-sunday');
+  await page.waitForSelector('ol.items li.it');
+  assert.deepEqual(await page.locator('ol.items li.it .it-t').allTextContents(), setBefore, 'adding a song from the web puts nothing in a set');
+  await go(page, 'import');
+  await page.waitForSelector('.wr-row');
   await page.locator('.wr-row a[href^="#song-"]').first().click();
   await page.waitForSelector('.song .chart .sec');
   assert.match(await page.locator('.keychip').textContent(), /Key of E/);
@@ -326,7 +337,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await go(page, 'import');
   await page.waitForSelector('.wr-row');
   assert.equal(await page.locator('.wr-row').count(), 4, 'results are still there after a look at the song');
-  const rowsOf = async () => page.locator('.wr-row').evaluateAll(rows => rows.map(r => [r.querySelector('.wr-a').textContent, r.querySelector('[data-add]') ? 'add' : 'open']));
+  const rowsOf = async () => page.locator('.wr-row').evaluateAll(rows => rows.map(r => [r.querySelector('.wr-a').textContent, r.querySelector('[data-web-add]') ? 'add' : 'open']));
   assert.deepEqual((await rowsOf()).filter(r => r[0] === 'Misc Traditional').map(r => r[1]), ['open', 'open', 'open'], 'the other versions of that song are not offered again');
   const countSongs = () => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('chordfolio.library.v1')).songs).length);
   const had = await countSongs();
@@ -345,7 +356,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await page.waitForSelector('#dlg[open] .chart .sec');
   await shot(page, 'web-preview');
   await page.click('#dlg button[value=add]');
-  await page.waitForFunction(() => !document.querySelector('.wr-row [data-add]'));
+  await page.waitForFunction(() => !document.querySelector('.wr-row [data-web-add]'));
   await page.waitForTimeout(300);
   assert.equal(await countSongs(), had + 1);
 
@@ -629,13 +640,16 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   step = 'refresh on a set of your own';
   const own = () => {
     if (location.protocol === 'about:') return; // the blank page between two visits has no storage
-    if (!localStorage.getItem('chordfolio.library.v1')) localStorage.setItem('chordfolio.library.v1', JSON.stringify({ version: 1, songs: { 'my-own-song-ab12': { id: 'my-own-song-ab12', title: 'My Own Song', artist: 'Me', key: 'G', time: '', tempo: null, capo: 0, transpose: 0, tags: [], copyright: '', notes: '', content: '[G]La la [D]la', createdAt: 1, updatedAt: 1 } }, sets: { 'set-mine-ab12': { id: 'set-mine-ab12', name: 'Mine', date: '', notes: '', items: [{ id: 'i1', songId: 'my-own-song-ab12' }], createdAt: 1, updatedAt: 1 } } }));
+    if (!localStorage.getItem('chordfolio.library.v1')) localStorage.setItem('chordfolio.library.v1', JSON.stringify({ version: 1, songs: { 'my-own-song-ab12': { id: 'my-own-song-ab12', title: 'My Own Song', artist: 'Me', key: 'G', time: '', tempo: null, capo: 0, transpose: 0, tags: [], copyright: '', notes: '', content: '[G]La la [D]la', createdAt: 1, updatedAt: 1 } }, sets: { 'set-mine-ab12': { id: 'set-mine-ab12', name: 'Mine', date: '', notes: '', items: [{ id: 'i1', songId: 'my-own-song-ab12' }, { id: 'i2', songId: '0' }, { id: 'i3', songId: 'pd-doxology' }, { id: 'i4', songId: '3' }], createdAt: 1, updatedAt: 1 } } }));
   };
   const { context, page } = await open({}, own);
   const reopen = async hash => { await page.goto('about:blank'); await page.goto(base + '#' + hash); };
   await reopen('set-set-mine-ab12');
   await page.waitForSelector('ol.items li.it');
   assert.equal(await page.inputValue('#set-name'), 'Mine');
+  // rows an earlier fault left in the set (a web result's place in its list, kept as if it were a song) are gone
+  assert.deepEqual(await page.locator('ol.items li.it .it-t').allTextContents(), ['My Own Song', 'Doxology']);
+  assert.equal(await page.locator('ol.items li.it.missing').count(), 0);
   await page.reload();
   await page.waitForSelector('ol.items li.it');
   assert.doesNotMatch(await page.textContent('#view'), /gone/i);
@@ -654,7 +668,42 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   step = 'a set that really is gone';
   await reopen('set-set-nope-zz99');
   await page.waitForFunction(() => /That set is gone/.test(document.getElementById('view').textContent));
+
+  step = 'a page that was left listens no more';
+  const hostMark = () => page.evaluate(() => { const h = document.querySelector('#view > .view-host'); if (!h.dataset.mark) h.dataset.mark = String(Math.random()); return h.dataset.mark; });
+  await reopen('edit-my-own-song-ab12');
+  await page.waitForSelector('#ed-content');
+  const editorHost = await hostMark();
+  await go(page, 'import');
+  await page.waitForSelector('#paste-text');
+  assert.notEqual(await hostMark(), editorHost, 'each page is drawn in an element of its own');
+  const stamp = () => page.evaluate(() => JSON.parse(localStorage.getItem('chordfolio.library.v1')).songs['my-own-song-ab12'].updatedAt);
+  assert.equal(await stamp(), 1);
+  await page.fill('#paste-text', 'Fresh Song\nJane Doe\n\nG        D\nNew words here\n');
+  await page.waitForTimeout(500);
+  await page.locator('button[data-act=save]').click();
+  await page.waitForSelector('.song .chart');
+  await page.waitForTimeout(400);
+  assert.match(await page.textContent('.song .song-t'), /Fresh Song/);
+  assert.equal(await stamp(), 1, 'the editor that was left did not save its song a second time');
   await context.close();
+
+  // on a phone: a set was played and left; a swipe on another page turns no song
+  const phone = await open({ ...devices['iPhone 13'] }, own);
+  await phone.page.goto(base + '#play-set-mine-ab12');
+  await phone.page.waitForSelector('.play-song .chart');
+  await go(phone.page, 'sets');
+  await phone.page.waitForSelector('.set-card, .sets');
+  await phone.page.evaluate(() => {
+    const el = document.querySelector('#view .page') || document.getElementById('view');
+    const at = x => new Touch({ identifier: 1, target: el, clientX: x, clientY: 300 });
+    el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [at(320)], changedTouches: [at(320)] }));
+    el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [], changedTouches: [at(60)] }));
+  });
+  await phone.page.waitForTimeout(300);
+  assert.equal(await phone.page.locator('.play').count(), 0, 'the set that was played does not come back over the page');
+  assert.ok(await phone.page.locator('.set-card, .sets').count() > 0);
+  await phone.context.close();
 }
 
 // ---- a shared library on two devices -------------------------------------------------------

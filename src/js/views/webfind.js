@@ -116,7 +116,7 @@ export function mountWebFind(card, ctx) {
         <span class="wr-a">${esc(r.artist)}</span>
         <span class="wr-m">${facts.map(f => `<span>${esc(f)}</span>`).join(' · ')}</span>
       </button>
-      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}" title="Already in your songs">Open</a>` : `<button type="button" class="btn small primary" data-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
+      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}" title="Already in your songs">Open</a>` : `<button type="button" class="btn small primary" data-web-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
     </li>`;
   }
 
@@ -231,9 +231,9 @@ export function mountWebFind(card, ctx) {
 
   card.querySelector('form').addEventListener('submit', e => { e.preventDefault(); search(); });
   $list.addEventListener('click', e => {
-    const a = e.target.closest('[data-add]');
+    const a = e.target.closest('[data-web-add]');
     const p = e.target.closest('[data-preview]');
-    if (a) onRow(Number(a.dataset.add), false, a);
+    if (a) onRow(Number(a.dataset.webAdd), false, a);
     else if (p) onRow(Number(p.dataset.preview), true, p);
   });
   $q.addEventListener('input', remember);

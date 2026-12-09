@@ -52,6 +52,10 @@ function sanitizeSong(raw) {
   return out;
 }
 
+// A fault once made a set take a press on a web result's Add button as a song of its own, and keep the
+// result's place in the list ("0", "1", …) as that song. No song has ever had such a name: they are left out.
+const realItem = i => !!(i && i.songId) && !/^\d+$/.test(String(i.songId));
+
 function sanitizeSet(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const items = Array.isArray(raw.items) ? raw.items : [];
@@ -60,7 +64,7 @@ function sanitizeSet(raw) {
     name: String(raw.name || 'Untitled set').slice(0, 120),
     date: /^\d{4}-\d{2}-\d{2}$/.test(raw.date || '') ? raw.date : '',
     notes: String(raw.notes || ''),
-    items: items.filter(i => i && i.songId).map(i => {
+    items: items.filter(realItem).map(i => {
       let id = cleanId(i.id) || uid('i');
       while (seen.has(id)) id = uid('i');
       seen.add(id);
@@ -130,6 +134,7 @@ export function createStore({ today = new Date() } = {}) {
       if (builtinSets.has(id) || u.deleted) continue;
       out.push({ name: 'Untitled set', date: '', notes: '', items: [], ...u, id, sample: false });
     }
+    for (const s of out) if (Array.isArray(s.items) && !s.items.every(realItem)) s.items = s.items.filter(realItem);
     cache.sets = out;
     cache.setMap = new Map(out.map(s => [s.id, s]));
     return out;

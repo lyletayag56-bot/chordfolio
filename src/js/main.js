@@ -52,31 +52,31 @@ let current = { name: null, id: null, view: null, hash: '' };
 // What a page is about: the set or song its address names. True for a page that names none.
 const targetOf = r => (r.name === 'set' || r.name === 'play' ? !!store.set(r.id) : r.name === 'edit' ? !!store.song(r.id) : true);
 
-function mountFor(r) {
+function mountFor(r, el) {
   // The page is drawn before the saved library has been read (a refresh, a link). Until it has, a set or song
   // that is not there yet is being loaded, not gone.
   if (!targetOf(r) && store.status().loading) {
-    $view.innerHTML = '<div class="page"><div class="empty"><p class="muted">Loading…</p></div></div>';
+    el.innerHTML = '<div class="page"><div class="empty"><p class="muted">Loading…</p></div></div>';
     return { waiting: true };
   }
   switch (r.name) {
     case 'songs':
-    case 'song': return mountLibrary($view, ctx);
-    case 'edit': return mountEditor($view, ctx, r.id);
-    case 'new': return mountEditor($view, ctx, null);
-    case 'import': return mountImport($view, ctx);
-    case 'sets': return mountSets($view, ctx);
-    case 'set': return mountSet($view, ctx, r.id);
-    case 'play': return mountPlay($view, ctx, r.id);
-    case 'prefs': return mountPrefs($view, ctx);
-    case 'receive': return mountReceive();
-    default: return mountLibrary($view, ctx);
+    case 'song': return mountLibrary(el, ctx);
+    case 'edit': return mountEditor(el, ctx, r.id);
+    case 'new': return mountEditor(el, ctx, null);
+    case 'import': return mountImport(el, ctx);
+    case 'sets': return mountSets(el, ctx);
+    case 'set': return mountSet(el, ctx, r.id);
+    case 'play': return mountPlay(el, ctx, r.id);
+    case 'prefs': return mountPrefs(el, ctx);
+    case 'receive': return mountReceive(el);
+    default: return mountLibrary(el, ctx);
   }
 }
 
 // The tab the "Add to Chordfolio" browser button opens: takes the song from the page it was pressed on.
-function mountReceive() {
-  $view.innerHTML = '<div class="page"><div class="empty"><h2>Fetching the song…</h2><p>Taking it from the page you were on.</p></div></div>';
+function mountReceive(el) {
+  el.innerHTML = '<div class="page"><div class="empty"><h2>Fetching the song…</h2><p>Taking it from the page you were on.</p></div></div>';
   const stop = receiveSentSong(ctx, (song, why) => {
     if (song) {
       const { id, had } = addWebSongOnce(ctx, song);
@@ -98,8 +98,14 @@ function route(r, force = false) {
   const sameLibrary = libraryRoute(r.name) && libraryRoute(current.name) && current.view && !force;
   if (!sameLibrary) {
     if (current.view && current.view.destroy) current.view.destroy();
+    // Each page is drawn in an element of its own, which goes when the page does. A page listens for presses
+    // on its element; were that element kept for the next page, whatever a page forgot to stop listening to
+    // would act on the next one (a set once took a press on a web result's Add as a song to add to itself).
     $view.innerHTML = '';
-    current.view = mountFor(r);
+    const host = document.createElement('div');
+    host.className = 'view-host';
+    $view.append(host);
+    current.view = mountFor(r, host);
     if (!libraryRoute(r.name)) window.scrollTo(0, 0);
   }
   current.name = r.name;

@@ -2395,6 +2395,10 @@ function sanitizeSong(raw) {
   return out;
 }
 
+// A fault once made a set take a press on a web result's Add button as a song of its own, and keep the
+// result's place in the list ("0", "1", …) as that song. No song has ever had such a name: they are left out.
+const realItem = i => !!(i && i.songId) && !/^\d+$/.test(String(i.songId));
+
 function sanitizeSet(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const items = Array.isArray(raw.items) ? raw.items : [];
@@ -2403,7 +2407,7 @@ function sanitizeSet(raw) {
     name: String(raw.name || 'Untitled set').slice(0, 120),
     date: /^\d{4}-\d{2}-\d{2}$/.test(raw.date || '') ? raw.date : '',
     notes: String(raw.notes || ''),
-    items: items.filter(i => i && i.songId).map(i => {
+    items: items.filter(realItem).map(i => {
       let id = cleanId(i.id) || uid('i');
       while (seen.has(id)) id = uid('i');
       seen.add(id);
@@ -2473,6 +2477,7 @@ function createStore({ today = new Date() } = {}) {
       if (builtinSets.has(id) || u.deleted) continue;
       out.push({ name: 'Untitled set', date: '', notes: '', items: [], ...u, id, sample: false });
     }
+    for (const s of out) if (Array.isArray(s.items) && !s.items.every(realItem)) s.items = s.items.filter(realItem);
     cache.sets = out;
     cache.setMap = new Map(out.map(s => [s.id, s]));
     return out;
@@ -5551,7 +5556,7 @@ function mountEditor(el, ctx, id) {
     if (newId) ctx.navigate('song-' + newId);
   }
 
-  el.addEventListener('click', async e => {
+  const onClick = async e => {
     const ins = e.target.closest('[data-ins]');
     if (ins) { insert(ins.dataset.ins); return; }
     const b = e.target.closest('[data-act]');
@@ -5577,7 +5582,8 @@ function mountEditor(el, ctx, id) {
       local.remove(draftKey(id));
       $draft.hidden = true;
     }
-  });
+  };
+  el.addEventListener('click', onClick);
 
   const onKey = e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
@@ -5605,6 +5611,7 @@ function mountEditor(el, ctx, id) {
     },
     destroy() {
       saveDraft.flush();
+      el.removeEventListener('click', onClick);
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('beforeunload', onUnload);
     },
@@ -5955,7 +5962,7 @@ function mountWebFind(card, ctx) {
         <span class="wr-a">${esc(r.artist)}</span>
         <span class="wr-m">${facts.map(f => `<span>${esc(f)}</span>`).join(' · ')}</span>
       </button>
-      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}" title="Already in your songs">Open</a>` : `<button type="button" class="btn small primary" data-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
+      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}" title="Already in your songs">Open</a>` : `<button type="button" class="btn small primary" data-web-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
     </li>`;
   }
 
@@ -6070,9 +6077,9 @@ function mountWebFind(card, ctx) {
 
   card.querySelector('form').addEventListener('submit', e => { e.preventDefault(); search(); });
   $list.addEventListener('click', e => {
-    const a = e.target.closest('[data-add]');
+    const a = e.target.closest('[data-web-add]');
     const p = e.target.closest('[data-preview]');
-    if (a) onRow(Number(a.dataset.add), false, a);
+    if (a) onRow(Number(a.dataset.webAdd), false, a);
     else if (p) onRow(Number(p.dataset.preview), true, p);
   });
   $q.addEventListener('input', remember);
@@ -7627,7 +7634,7 @@ function mountImport(el, ctx) {
     analyze();
   }
 
-  el.addEventListener('click', e => {
+  const onClick = e => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     if (b.dataset.act === 'save') {
@@ -7647,7 +7654,8 @@ function mountImport(el, ctx) {
       const data = pastedBackup($text.value);
       if (data) restoreBackup(data);
     } else if (b.dataset.act === 'clear') clear();
-  });
+  };
+  el.addEventListener('click', onClick);
 
   async function restoreBackup(data) {
     const nSongs = (data.songs || []).filter(s => s && !s.deleted).length;
@@ -7717,7 +7725,7 @@ function mountImport(el, ctx) {
 
   return {
     update(what) { if (webFind.update) webFind.update(what); },
-    destroy() { webFind.destroy(); hearing.destroy(); },
+    destroy() { webFind.destroy(); hearing.destroy(); el.removeEventListener('click', onClick); },
   };
 }
 return { mountImport };
@@ -8116,6 +8124,9 @@ function mountSet(el, ctx, setId) {
     },
     destroy() {
       saveNotes.flush();
+      el.removeEventListener('click', onClick);
+      el.removeEventListener('change', onChange);
+      el.removeEventListener('keydown', onKey);
     },
   };
 }
@@ -8307,6 +8318,8 @@ function mountPlay(el, ctx, setId) {
       document.removeEventListener('visibilitychange', onVisible);
       el.removeEventListener('click', onClick);
       el.removeEventListener('change', onChange);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchend', onTouchEnd);
     },
   };
 }
@@ -8682,31 +8695,31 @@ let current = { name: null, id: null, view: null, hash: '' };
 // What a page is about: the set or song its address names. True for a page that names none.
 const targetOf = r => (r.name === 'set' || r.name === 'play' ? !!store.set(r.id) : r.name === 'edit' ? !!store.song(r.id) : true);
 
-function mountFor(r) {
+function mountFor(r, el) {
   // The page is drawn before the saved library has been read (a refresh, a link). Until it has, a set or song
   // that is not there yet is being loaded, not gone.
   if (!targetOf(r) && store.status().loading) {
-    $view.innerHTML = '<div class="page"><div class="empty"><p class="muted">Loading…</p></div></div>';
+    el.innerHTML = '<div class="page"><div class="empty"><p class="muted">Loading…</p></div></div>';
     return { waiting: true };
   }
   switch (r.name) {
     case 'songs':
-    case 'song': return mountLibrary($view, ctx);
-    case 'edit': return mountEditor($view, ctx, r.id);
-    case 'new': return mountEditor($view, ctx, null);
-    case 'import': return mountImport($view, ctx);
-    case 'sets': return mountSets($view, ctx);
-    case 'set': return mountSet($view, ctx, r.id);
-    case 'play': return mountPlay($view, ctx, r.id);
-    case 'prefs': return mountPrefs($view, ctx);
-    case 'receive': return mountReceive();
-    default: return mountLibrary($view, ctx);
+    case 'song': return mountLibrary(el, ctx);
+    case 'edit': return mountEditor(el, ctx, r.id);
+    case 'new': return mountEditor(el, ctx, null);
+    case 'import': return mountImport(el, ctx);
+    case 'sets': return mountSets(el, ctx);
+    case 'set': return mountSet(el, ctx, r.id);
+    case 'play': return mountPlay(el, ctx, r.id);
+    case 'prefs': return mountPrefs(el, ctx);
+    case 'receive': return mountReceive(el);
+    default: return mountLibrary(el, ctx);
   }
 }
 
 // The tab the "Add to Chordfolio" browser button opens: takes the song from the page it was pressed on.
-function mountReceive() {
-  $view.innerHTML = '<div class="page"><div class="empty"><h2>Fetching the song…</h2><p>Taking it from the page you were on.</p></div></div>';
+function mountReceive(el) {
+  el.innerHTML = '<div class="page"><div class="empty"><h2>Fetching the song…</h2><p>Taking it from the page you were on.</p></div></div>';
   const stop = receiveSentSong(ctx, (song, why) => {
     if (song) {
       const { id, had } = addWebSongOnce(ctx, song);
@@ -8728,8 +8741,14 @@ function route(r, force = false) {
   const sameLibrary = libraryRoute(r.name) && libraryRoute(current.name) && current.view && !force;
   if (!sameLibrary) {
     if (current.view && current.view.destroy) current.view.destroy();
+    // Each page is drawn in an element of its own, which goes when the page does. A page listens for presses
+    // on its element; were that element kept for the next page, whatever a page forgot to stop listening to
+    // would act on the next one (a set once took a press on a web result's Add as a song to add to itself).
     $view.innerHTML = '';
-    current.view = mountFor(r);
+    const host = document.createElement('div');
+    host.className = 'view-host';
+    $view.append(host);
+    current.view = mountFor(r, host);
     if (!libraryRoute(r.name)) window.scrollTo(0, 0);
   }
   current.name = r.name;
