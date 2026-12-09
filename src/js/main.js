@@ -1,5 +1,5 @@
 // The app shell: routes on the URL fragment (#songs, #song-<id>, #sets, #set-<id>, #play-<id>, #new,
-// #edit-<id>, #import, #prefs), keeps the header and status line, and hands store changes to the view.
+// #edit-<id>, #import, #parts, #prefs), keeps the header and status line, and hands store changes to the view.
 import { createStore } from './store.js';
 import { registerServiceWorker, prepareDownloads, inArtifact } from './platform.js';
 import { esc, session } from './util.js';
@@ -11,6 +11,7 @@ import { mountSets, mountSet } from './views/sets.js';
 import { mountPlay } from './views/play.js';
 import { mountPrefs } from './views/prefs.js';
 import { receiveSentSong, addWebSongOnce } from './views/webfind.js';
+import { mountParts, mountPartsBar, partsRoute } from './views/parts.js';
 import { toast } from './ui.js';
 import { startTheme, toggleTheme, themeShown, watchTheme } from './theme.js';
 
@@ -40,12 +41,12 @@ function parse(hash) {
   try { h = decodeURIComponent(hash); } catch { /* keep as is */ }
   const m = /^(song|edit|set|play)-([a-z0-9][a-z0-9-]*)$/.exec(h);
   if (m) return { name: m[1], id: m[2] };
-  if (['new', 'import', 'sets', 'prefs', 'songs', 'receive'].includes(h)) return { name: h };
+  if (['new', 'import', 'sets', 'prefs', 'songs', 'receive', 'parts'].includes(h)) return { name: h };
   return { name: 'songs' };
 }
 
-const TAB = { receive: 'import', songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', sets: 'sets', set: 'sets', play: 'sets', prefs: 'prefs' };
-const TITLE = { songs: 'Songs', import: 'Import', sets: 'Sets', prefs: 'Settings', new: 'New song' };
+const TAB = { receive: 'import', songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', parts: 'import', sets: 'sets', set: 'sets', play: 'sets', prefs: 'prefs' };
+const TITLE = { songs: 'Songs', import: 'Import', parts: 'Part player', sets: 'Sets', prefs: 'Settings', new: 'New song' };
 
 let current = { name: null, id: null, view: null, hash: '' };
 
@@ -70,6 +71,7 @@ function mountFor(r, el) {
     case 'play': return mountPlay(el, ctx, r.id);
     case 'prefs': return mountPrefs(el, ctx);
     case 'receive': return mountReceive(el);
+    case 'parts': return mountParts(el, ctx);
     default: return mountLibrary(el, ctx);
   }
 }
@@ -112,6 +114,7 @@ function route(r, force = false) {
   current.id = r.id || null;
   current.missing = !targetOf(r);
   hideToast(900);
+  partsRoute(r.name);
   current.hash = location.hash;
   if (current.view && current.view.route) current.view.route(r);
   document.body.dataset.route = r.name;
@@ -208,6 +211,7 @@ renderTheme();
 watchTheme(renderTheme);
 $theme.addEventListener('click', toggleTheme);
 
+mountPartsBar();
 route(parse(location.hash.slice(1)));
 renderStatus();
 // said once, after the page reloads into or out of a shared library

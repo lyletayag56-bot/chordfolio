@@ -1,6 +1,7 @@
 // Opens the built page in Chromium and walks through it: library search, a song (transpose, capo, chord
 // diagrams), the editor, import from pasted text, sets, play mode and settings, on a desktop and a phone,
-// then once more as a Claude artifact with an in-memory store standing in for the viewer's database.
+// the part player with a stand-in splitter, then once more as a Claude artifact with an in-memory store standing
+// in for the viewer's database.
 //   node test/smoke.mjs [folder for screenshots]
 // Needs Playwright (require('playwright')) and a build (node build.mjs).
 import { createRequire } from 'node:module';
@@ -9,6 +10,7 @@ import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync
 import { tmpdir } from 'node:os';
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { pageFor, prePage } from './fixtures.mjs';
 import { FakeRelay } from './fakerelay.mjs';
@@ -20,6 +22,36 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const shots = process.argv[2] || null;
 if (shots) mkdirSync(shots, { recursive: true });
 
+// Stands in for the splitting runtime and model, so the part player can be walked through without the web. It
+// "splits" by channel: the voice is the left channel and everything else the right, so a sung line on one side and
+// a band on the other come apart as they should. ?slow=ms makes each window take that long.
+const STAND_IN = `const slow = Number(new URL(import.meta.url).searchParams.get('slow') || 0);
+export const env = { wasm: {} };
+export class Tensor { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } }
+export const InferenceSession = {
+  async create(bytes, options) {
+    if (!(bytes instanceof Uint8Array) || options.executionProviders[0] !== 'wasm') throw new Error('not what the page should send');
+    return {
+      async run(feeds) {
+        if (slow) await new Promise(r => setTimeout(r, slow));
+        const re = feeds.spec_real.data, im = feeds.spec_imag.data, size = re.length / 2;
+        const outRe = new Float32Array(12 * size), outIm = new Float32Array(12 * size);
+        for (const c of [0, 1]) { // parts: drums, bass, other, vocals, guitar, piano, two channels each
+          outRe.set(re.subarray(0, size), (3 * 2 + c) * size); outIm.set(im.subarray(0, size), (3 * 2 + c) * size);
+          outRe.set(re.subarray(size), (2 * 2 + c) * size); outIm.set(im.subarray(size), (2 * 2 + c) * size);
+        }
+        return { out_spec_real: { data: outRe }, out_spec_imag: { data: outIm }, out_wave: { data: new Float32Array(6 * feeds.audio.data.length) } };
+      },
+    };
+  },
+};
+`;
+const STAND_IN_MODEL = Buffer.from('a stand-in for the splitting model\n'.repeat(6000));
+const standIn = (slow = 0, sha256 = createHash('sha256').update(STAND_IN_MODEL).digest('hex')) => `window.__chordfolioPartsTest = ${JSON.stringify({
+  runtime: `${base}stand-in/ort.mjs${slow ? `?slow=${slow}` : ''}`,
+  model: { url: `${base}stand-in/model.bin`, bytes: STAND_IN_MODEL.length, sha256 },
+})};`;
+
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer((req, res) => {
   const asked = new URL(req.url, 'http://x');
@@ -29,6 +61,8 @@ const server = createServer((req, res) => {
     res.end(pageFor(asked.searchParams.get('url') || ''));
     return;
   }
+  if (path === '/stand-in/ort.mjs') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(STAND_IN); return; }
+  if (path === '/stand-in/model.bin') { res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(STAND_IN_MODEL); return; }
   const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
   if (!file.startsWith(root) || !existsSync(file)) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
@@ -46,6 +80,38 @@ const soundDir = mkdtempSync(join(tmpdir(), 'chordfolio-'));
 const played = band('G G C G G G D D Em C G D G C G G'.split(' '), { bpm: 100, rate: 48000 });
 const recording = join(soundDir, 'My_Tune.wav');
 writeFileSync(recording, wavBytes(played.samples, played.rate));
+
+// for the part player: a sung line, D4 up to D5 and twice over, on the left; the band in G, without its tune, on the right
+const sung = (() => {
+  const rate = 44100, line = [62, 64, 66, 67, 69, 71, 72, 74, 72, 71, 69, 67, 66, 64, 62, 67, 71, 74, 71, 67, 62, 64, 67, 69, 71];
+  const per = Math.round(0.5 * rate), rest = Math.round(0.08 * rate), out = new Float32Array(Math.round(33 * rate));
+  let t = Math.round(0.6 * rate), phase = 0;
+  for (const m of [...line, ...line]) {
+    const f = 440 * Math.pow(2, (m - 69) / 12);
+    for (let i = 0; i < per; i++, t++) {
+      phase += (f * (1 + 0.01 * Math.sin((2 * Math.PI * 5.5 * i) / rate))) / rate;
+      const p = phase % 1;
+      out[t] = (Math.sin(2 * Math.PI * p) + 0.5 * Math.sin(4 * Math.PI * p) + 0.25 * Math.sin(6 * Math.PI * p)) * Math.min(1, i / 400, (per - i) / 400);
+    }
+    t += rest;
+  }
+  return out;
+})();
+const backingBand = band('G G C G G G D D Em C G D G C G G'.split(' '), { bpm: 100, rate: 44100, tune: 0 }).samples;
+const practice = join(soundDir, 'Practice_Tune.wav');
+writeFileSync(practice, (() => {
+  const n = Math.max(sung.length, backingBand.length), b = Buffer.alloc(44 + n * 4);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 4, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(2, 22); b.writeUInt32LE(44100, 24); b.writeUInt32LE(44100 * 4, 28); b.writeUInt16LE(4, 32); b.writeUInt16LE(16, 34);
+  b.write('data', 36); b.writeUInt32LE(n * 4, 40);
+  const peak = x => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0) || 1;
+  const gl = 0.6 / peak(sung), gr = 0.6 / peak(backingBand);
+  for (let i = 0; i < n; i++) {
+    b.writeInt16LE(Math.round((sung[i] || 0) * gl * 32767), 44 + 4 * i);
+    b.writeInt16LE(Math.round((backingBand[i] || 0) * gr * 32767), 46 + 4 * i);
+  }
+  return b;
+})());
 
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${recording}`] });
 const problems = [];
@@ -533,6 +599,179 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await context.close();
 }
 
+// ---- the part player --------------------------------------------------------------------------
+{
+  step = 'part player: from Import';
+  const { context, page } = await open({}, standIn(400));
+  await context.route(/jsdelivr|huggingface/, r => r.abort()); // the real runtime and model are never fetched here
+  const downloads = [];
+  page.on('download', d => downloads.push(d));
+  await page.goto(base + '#import');
+  await page.waitForSelector('.parts-card');
+  assert.ok(await page.isVisible('.parts-card'));
+  assert.equal(await page.getAttribute('.parts-card a', 'href'), '?parts#parts');
+  await page.click('.parts-card a');
+  await page.waitForSelector('.parts-page .pp-open [data-act=file]', { state: 'attached' });
+  assert.equal(new URL(page.url()).search, '?parts');
+  assert.equal(await page.isVisible('.pp-player'), false);
+  assert.equal(await page.isVisible('.pp-saved'), false, 'nothing kept yet');
+  await shot(page, 'desktop-parts-empty');
+
+  step = 'part player: not sound';
+  await page.setInputFiles('.pp-open [data-act=file]', { name: 'notes.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('this is not sound') });
+  await page.waitForSelector('.pp-error');
+  assert.match(await page.textContent('.pp-error'), /could not be read as sound/);
+
+  step = 'part player: stop';
+  await page.setInputFiles('.pp-open [data-act=file]', practice);
+  await page.waitForFunction(() => /Splitting: \d+ of \d+ pieces/.test(document.querySelector('.pp-step')?.textContent || ''), null, { timeout: 20000 });
+  assert.match(await page.textContent('.pp-open h2'), /Splitting Practice Tune/);
+  await shot(page, 'desktop-parts-splitting');
+  await page.click('.pp-open [data-act=stop]');
+  await page.waitForSelector('.pp-open [data-act=file]', { state: 'attached' });
+  assert.equal(await page.locator('.pp-error').count(), 0);
+
+  step = 'part player: a model that does not arrive whole';
+  await page.evaluate(() => { window.__chordfolioPartsTest.model.sha256 = '0'.repeat(64); window.__chordfolioPartsTest.runtime = window.__chordfolioPartsTest.runtime.replace(/\?.*/, ''); });
+  await page.setInputFiles('.pp-open [data-act=file]', practice);
+  await page.waitForSelector('.pp-error', { timeout: 20000 });
+  assert.match(await page.textContent('.pp-error'), /model could not be fetched or started \(The model did not arrive whole\.\)/);
+
+  step = 'part player: split';
+  await page.evaluate(s => { window.__chordfolioPartsTest.model.sha256 = s; }, createHash('sha256').update(STAND_IN_MODEL).digest('hex'));
+  await page.setInputFiles('.pp-open [data-act=file]', practice);
+  await page.waitForSelector('.pp-player:not([hidden])', { timeout: 60000 });
+  assert.equal(await page.textContent('.pp-title'), 'Practice Tune');
+  assert.deepEqual(await page.$$eval('.pp-part', ls => ls.map(l => l.dataset.part)), ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other']);
+  assert.deepEqual(await page.$$eval('.pp-part', ls => ls.map(l => l.querySelector('.pp-name').firstChild.textContent.trim())), ['Voice', 'Drums', 'Bass', 'Guitar', 'Piano', 'Everything else']);
+  assert.deepEqual(await page.$$eval('.pp-part', ls => ls.filter(l => l.querySelector('.pp-name small')).map(l => l.dataset.part)), ['drums', 'bass', 'guitar', 'piano'], 'the stand-in leaves these empty');
+  assert.match(await page.textContent('.pp-open'), /Kept on this device/);
+  // the tune's range in the voice, and the key in the rest
+  await page.waitForFunction(() => /The tune runs from/.test(document.querySelector('.pp-fit')?.textContent || ''), null, { timeout: 60000 });
+  assert.match(await page.textContent('.pp-fit'), /The tune runs from D4 to D5\./);
+  await page.waitForFunction(() => /key of G/.test(document.querySelector('.pp-player')?.textContent || ''), null, { timeout: 60000 });
+  assert.match(await page.textContent('.pp-fit'), /Choose your voice/);
+
+  step = 'part player: fit to a voice';
+  await page.selectOption('.pp-fit [data-act=voice]', 'alto');
+  assert.equal(await page.inputValue('.pp-fit [data-act=low]'), '53');
+  assert.equal(await page.inputValue('.pp-fit [data-act=high]'), '72');
+  assert.match(await page.textContent('.pp-advice'), /Down 2 semitones \(key of F\): it then runs from C4 to C5, inside your range\./);
+  await page.click('.pp-advice [data-act=fit]');
+  assert.equal(await page.textContent('.pp-key .tg-v'), '−2');
+  assert.match(await page.textContent('.pp-keyname'), /Down 2 semitones: G → F/);
+  assert.match(await page.textContent('.pp-advice'), /\(playing now\)/);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('chordfolio.voice'))), { low: 53, high: 72 });
+  // a range of one's own
+  await page.selectOption('.pp-fit [data-act=high]', '67');
+  assert.equal(await page.inputValue('.pp-fit [data-act=voice]'), 'own');
+  assert.match(await page.textContent('.pp-advice'), /Down 7 semitones|an octave lower/);
+  await page.selectOption('.pp-fit [data-act=voice]', 'alto');
+  // by hand
+  await page.click('.pp-key [data-act=up]');
+  await page.click('.pp-key [data-act=up]');
+  assert.equal(await page.textContent('.pp-key .tg-v'), '0');
+  assert.equal(await page.textContent('.pp-keyname'), 'Original key');
+  await page.click('.pp-key [data-act=up]');
+  assert.match(await page.textContent('.pp-keyname'), /Up 1 semitone: G → Ab/);
+  await page.click('.pp-key [data-act=original]');
+  assert.equal(await page.textContent('.pp-key .tg-v'), '0');
+  await page.click('.pp-advice [data-act=fit]');
+
+  step = 'part player: play';
+  await page.click('.pp-play');
+  await page.waitForFunction(() => /^0:0[2-9]/.test(document.querySelector('.pp-time').textContent), null, { timeout: 15000 });
+  assert.match(await page.textContent('.pp-play'), /Pause/);
+  await shot(page, 'desktop-parts-playing', true);
+  // quick mixes
+  await page.click('[data-mix=voice]');
+  assert.equal(await page.getAttribute('.pp-part[data-part=vocals] [data-act=solo]', 'aria-pressed'), 'true');
+  assert.deepEqual(await page.$$eval('.pp-part.off', ls => ls.map(l => l.dataset.part)), ['drums', 'bass', 'guitar', 'piano', 'other']);
+  assert.equal(await page.getAttribute('[data-mix=voice]', 'aria-pressed'), 'true');
+  await page.click('[data-mix=novoice]');
+  assert.deepEqual(await page.$$eval('.pp-part.off', ls => ls.map(l => l.dataset.part)), ['vocals']);
+  await page.click('[data-mix=all]');
+  assert.equal(await page.locator('.pp-part.off').count(), 0);
+  await page.click('.pp-part[data-part=drums] [data-act=mute]');
+  assert.deepEqual(await page.$$eval('.pp-part.off', ls => ls.map(l => l.dataset.part)), ['drums']);
+  assert.equal(await page.locator('[data-mix][aria-pressed=true]').count(), 0);
+  await page.click('.pp-part[data-part=drums] [data-act=mute]');
+  await page.locator('.pp-part[data-part=other] input[type=range]').fill('0.5');
+  // a part as a file
+  await page.click('.pp-part[data-part=vocals] [data-act=save]');
+  for (let i = 0; i < 50 && !downloads.length; i++) await page.waitForTimeout(100);
+  assert.equal(downloads.length, 1, 'the voice was saved');
+  assert.equal(downloads[0].suggestedFilename(), 'Practice Tune - Voice.wav');
+  const wav = readFileSync(await downloads[0].path());
+  assert.equal(wav.toString('latin1', 0, 4), 'RIFF');
+  assert.equal(wav.readUInt16LE(22), 2);
+  assert.equal(wav.readUInt32LE(24), 44100);
+  assert.ok(wav.length > 44100 * 4 * 30, `${wav.length} bytes`);
+  // still playing after all that
+  assert.match(await page.textContent('.pp-play'), /Pause/);
+
+  step = 'part player: the bar on other pages';
+  await go(page, 'songs');
+  await page.waitForSelector('.parts-bar:not([hidden])');
+  assert.match(await page.textContent('.parts-bar .pb-name'), /Practice Tune\s*−2/);
+  const t1 = await page.textContent('.parts-bar .pb-time');
+  await page.waitForTimeout(1300);
+  assert.notEqual(await page.textContent('.parts-bar .pb-time'), t1, 'the time moves on');
+  await shot(page, 'desktop-parts-bar');
+  await page.click('.parts-bar .pb-play');
+  await page.waitForFunction(() => document.querySelector('.parts-bar .pb-play').getAttribute('aria-label') === 'Play');
+  await go(page, 'parts');
+  assert.equal(await page.isHidden('.parts-bar'), true);
+  assert.match(await page.textContent('.pp-play'), /Play/);
+  assert.equal(await page.textContent('.pp-key .tg-v'), '−2', 'the page shows what was left');
+
+  step = 'part player: kept on the device';
+  assert.equal(await page.locator('.pp-item').count(), 1);
+  assert.match(await page.textContent('.pp-item'), /Practice Tune\s*0:4\d · G · \d+ MB/);
+  assert.equal(await page.isDisabled('.pp-item [data-open]'), true, 'the open one');
+  await page.click('.pp-open [data-act=close]');
+  await page.waitForSelector('.pp-player', { state: 'hidden' });
+  assert.equal(await page.isHidden('.pp-fit'), true);
+  await go(page, 'songs');
+  assert.equal(await page.isHidden('.parts-bar'), true);
+  // a reload, and the song opens again with what was heard in it kept
+  await page.reload();
+  await go(page, 'parts');
+  await page.waitForSelector('.pp-item');
+  await page.click('.pp-item [data-open]');
+  await page.waitForSelector('.pp-player:not([hidden])', { timeout: 20000 });
+  assert.match(await page.textContent('.pp-fit'), /The tune runs from D4 to D5\./);
+  assert.match(await page.textContent('.pp-player'), /key of G/);
+  assert.match(await page.textContent('.pp-advice'), /Down 2 semitones/, 'the voice is remembered');
+  // and deleted
+  await page.click('.pp-item [data-delete]');
+  await page.waitForSelector('#dlg[open]');
+  await page.click('#dlg button[value=ok]');
+  await page.waitForSelector('.pp-saved', { state: 'hidden' });
+  assert.equal(await page.isHidden('.pp-player'), true);
+  assert.equal(await page.evaluate(() => new Promise(r => { const q = indexedDB.open('chordfolio-parts'); q.onsuccess = () => { const db = q.result; const c = db.transaction('sound').objectStore('sound').count(); c.onsuccess = () => { r(c.result); db.close(); }; }; })), 0, 'its sound has gone too');
+  await context.close();
+}
+{
+  step = 'part player on a phone';
+  const { context, page } = await open({ ...devices['iPhone 13'] }, standIn());
+  await context.route(/jsdelivr|huggingface/, r => r.abort());
+  await page.goto(base + '?parts#parts');
+  await page.setInputFiles('.pp-open [data-act=file]', practice);
+  await page.waitForSelector('.pp-player:not([hidden])', { timeout: 60000 });
+  await page.waitForFunction(() => /The tune runs from/.test(document.querySelector('.pp-fit')?.textContent || ''), null, { timeout: 60000 });
+  await page.selectOption('.pp-fit [data-act=voice]', 'tenor');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'nothing sticks out sideways');
+  await shot(page, 'phone-parts', true);
+  await page.click('.pp-play');
+  await go(page, 'sets');
+  await page.waitForSelector('.parts-bar:not([hidden])');
+  const bar = await page.locator('.parts-bar').boundingBox();
+  assert.ok(bar.x >= 0 && bar.x + bar.width <= 390 && bar.y + bar.height <= 844, JSON.stringify(bar));
+  await shot(page, 'phone-parts-bar');
+  await context.close();
+}
+
 // ---- light and dark ------------------------------------------------------------------------------
 {
   step = 'light and dark switch';
@@ -962,8 +1201,12 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await page.setInputFiles('#hear-file', recording);
   await page.waitForSelector('.hear-result', { timeout: 60000 });
   assert.equal(await page.locator('[data-act=words]').count(), 0);
+  assert.equal(await page.isHidden('.parts-card'), true, 'the part player needs the website');
   await page.click('[data-act=add]');
   await page.waitForFunction(() => [...window.__docs.values()].some(d => d && d.title === 'My Tune'), null, { timeout: 5000 });
+  await go(page, 'parts');
+  await page.waitForSelector('.empty');
+  assert.match(await page.textContent('.empty'), /not available here.*runs inside another page/s);
   await context.close();
 }
 

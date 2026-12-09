@@ -28,6 +28,10 @@ set lists for services, rehearsals and gigs.
 - **Chords from a recording.** For a song that is on no chord site: choose a sound file, or let Chordfolio listen
   while the song plays, and it writes down the beat, the key and the chords. It can then listen for the words
   and put the chords on them. See "Chords from a recording" below for how well this works.
+- **Part player (experimental).** Open a recording and Chordfolio splits it, on the device, into the voice,
+  drums, bass, guitar, piano and everything else. Hear any part alone, leave parts out or turn them down, save a
+  part as a WAV file, and play the song in another key at the same speed. Say what voice you have, or the lowest
+  and highest notes you sing, and it suggests the key. See "The part player" below.
 - **Shared library.** On the website version, several devices can keep one library: your own phone and
   computer, or a whole band. Start one in Settings with a name and a password, then join it from the other
   devices with the same two. A song added, changed or removed on one device shows on the others within a second
@@ -122,6 +126,43 @@ are left out where they can be told. Treat the result as a first draft for the e
 
 Reading a sound file for its chords works inside a Claude artifact too. Listening and the words do not.
 
+## The part player
+
+On the Import screen, **Open the part player**, then **Choose a recording** (an MP3, M4A, WAV, OGG or FLAC file,
+or a video file with sound; up to ten minutes are split).
+
+**How it splits.** The splitting is done by HTDemucs, the six-part version of Demucs (MIT licence), a model trained
+to take songs apart, run by ONNX Runtime Web on the device (`src/js/parts.js`). The model, about 56 MB, is fetched
+the first time from huggingface.co (a converted copy, pinned to one revision and checked against its SHA-256),
+and the runtime from jsdelivr.net; the browser keeps both. The recording itself goes nowhere.
+
+**What to expect.** The voice, drums and bass come apart well. There is one guitar part with every guitar in it:
+the model does not tell lead guitar from rhythm guitar. The piano part is the weakest, and "everything else"
+holds what is left (strings, organ, synths). A part can keep faint traces of the others, and a part with next to
+nothing in it is marked "nearly silent".
+
+**How long it takes.** On a computer with four cores, a minute of song takes a little over a minute to split;
+phones and older computers take a few times as long. While it works the page needs about 1.2 GB of memory, which
+some phones do not have: the page says so if it runs out. Splitting uses several cores only on a page the browser
+keeps apart from other sites (cross-origin isolated). GitHub Pages cannot ask for that, so the offline copy
+(`sw.js`) asks for it on the address that ends in `?parts`, which is where the part player opens. On the first
+visit, before the offline copy is in place, it splits on one core.
+
+**Keeping them.** A split song is kept in the browser, about 60 MB a minute, so the same song is never split
+twice; **Kept on this device** lists them, to open again or delete.
+
+**Another key.** The key changer (`src/js/keyshift.js`) moves every part except the drums up or down by
+semitones while the song plays, at the same speed; the drums have no key and keep their own sound. A change of
+up to about three semitones sounds natural; bigger changes sound more processed but are fine for practice.
+
+**Fit it to your voice.** Chordfolio listens to the voice part for how high and low the tune goes
+(`src/js/voice.js`), and to the other parts for the key (the same listening as "Chords from a recording"). Choose
+your voice, or the lowest and highest notes you sing comfortably, and it suggests the smallest key change that
+brings the tune into your range, singing an octave lower or higher where that fits better. Your range is
+remembered on the device.
+
+The part player needs the website: it does not run inside a Claude artifact.
+
 ## Files
 
 - `index.html` is the whole app as served on the web, built from `src/`. `sw.js` keeps an offline copy;
@@ -130,13 +171,15 @@ Reading a sound file for its chords works inside a Claude artifact too. Listenin
   writing ChordPro and chords-over-words text), `importtext.js`, `webimport.js` (reading search and song pages),
   `relay.js` (fetching them), `share.js`, `sync.js`, `vault.js` and `schnorr.js` (the shared library: joining,
   keeping in step, encrypting, signing), `hear.js`, `sound.js`, `hearchart.js` and `words.js` (chords and words from a
-  recording), `theme.js` (light and dark), `search.js`, `library.js` (the starter songs and
+  recording), `parts.js`, `keyshift.js`, `voice.js` and `partstore.js` (the part player: splitting, the key
+  changer and player, the tune's range, keeping split songs), `theme.js` (light and dark), `search.js`, `library.js` (the starter songs and
   sample sets), `store.js` (saving), `diagrams.js`, `render.js`, and `views/` for each screen. `src/app.css` is
   the stylesheet and `src/page.html` the page around them.
 - `relay/worker.js` is the relay described above. It is not part of the page; it is copied into Cloudflare.
 - `test/fixtures.mjs` holds made-up search and song pages in the shape the real sites use, for the tests.
   `test/fakerelay.mjs` is a stand-in for a public store, so the tests never touch a real one.
-  `test/synth.mjs` plays a made-up band, so the hearing can be tested on sound whose chords are known.
+  `test/synth.mjs` plays a made-up band, so the hearing can be tested on sound whose chords are known. The walk
+  through the part player uses a stand-in for the splitting model, so the real one is never fetched by the tests.
 - `build.mjs` joins them into `index.html`, `sw.js`, `manifest.webmanifest` and `dist/artifact.html` (the same app
   as one self-contained page, for publishing as a Claude artifact).
 

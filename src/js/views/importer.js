@@ -7,6 +7,7 @@ import { chartHtml, display, chordMapper } from '../render.js';
 import { toast, confirmDialog } from '../ui.js';
 import { mountWebFind, mountBrowserButton } from './webfind.js';
 import { mountHearing } from './hearing.js';
+import { partsUsable } from './parts.js';
 
 const FORMAT_NOTE = {
   chordpro: 'Reads as ChordPro: chords in square brackets.',
@@ -26,6 +27,11 @@ export function mountImport(el, ctx) {
     <section class="card find"></section>
     <section class="card bmk"></section>
     <section class="card hear"></section>
+    <section class="card parts-card" hidden>
+      <h2 class="h2">Practise with a recording <span class="pp-tag">Experimental</span></h2>
+      <p>Split a recording into its parts (voice, drums, bass, guitar, piano and the rest), hear any of them alone or leave them out, and play it in a key that suits your voice. It runs on this device.</p>
+      <p class="row-btns"><a class="btn" href="?parts#parts">Open the part player</a></p>
+    </section>
 
     <section class="card paste">
       <h2 class="h2">Paste a chord sheet</h2>
@@ -72,6 +78,7 @@ export function mountImport(el, ctx) {
   const webFind = mountWebFind(el.querySelector('.find'), ctx);
   mountBrowserButton(el.querySelector('.bmk'));
   const hearing = mountHearing(el.querySelector('.hear'), ctx);
+  el.querySelector('.parts-card').hidden = !partsUsable;
   const isSound = f => /^(audio|video)\//.test(f.type) || /\.(mp3|m4a|wav|ogg|oga|flac|aac|opus|mp4|webm|mov)$/i.test(f.name);
 
   function pastedBackup(text) {
