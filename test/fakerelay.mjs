@@ -9,6 +9,10 @@ export class FakeRelay {
     this.refuse = '';
     this.accepted = 0;
     this.asked = []; // every request made, for the tests to look at
+    this.quota = Infinity; // items taken before the store has had enough; a test sets `taken` back to 0 for a new minute
+    this.over = ''; // what it says to an item over the quota; '' for nothing at all
+    this.taken = 0;
+    this.turnedAway = 0;
   }
 
   // What a store does with one message from a client. reply(text) sends a message back to that client.
@@ -27,6 +31,8 @@ export class FakeRelay {
     } else if (m[0] === 'EVENT') {
       const e = m[1];
       if (this.refuse) { client.reply(JSON.stringify(['OK', e.id, false, this.refuse])); return; }
+      if (this.taken >= this.quota) { this.turnedAway++; if (this.over) client.reply(JSON.stringify(['OK', e.id, false, this.over])); return; }
+      this.taken++;
       const key = e.pubkey + ':' + (e.tags.find(t => t[0] === 'd') || [])[1];
       const old = this.items.get(key);
       if (!old || e.created_at > old.created_at) {

@@ -74,6 +74,10 @@ untrusted:
   ones until nothing more comes. When a set lists a song the device still lacks, it asks the stores for that one
   song by its label, and the set says the song is being fetched, or is missing from the library, rather than
   that it was removed.
+- The stores take a limited number of items a minute from one network (100 at one, which drops the rest without
+  a word; 120 at another). A few items go at once and the rest one a second, an item a store did not answer
+  for is sent again, and a store that says slow down is left alone for a minute or more. Bringing in a few
+  hundred songs therefore takes some minutes with the page open, and carries on the next time it is opened.
 - Several tabs of one browser share one saved copy. Each takes in what another wrote before it writes, so a tab
   that has not heard of a new song cannot wipe it out.
 

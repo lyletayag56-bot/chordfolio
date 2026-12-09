@@ -19,7 +19,7 @@ async function device(keys, relays, extra = {}) {
   const records = { songs: new Map(), sets: new Map(), meta: new Map() };
   const heard = [];
   const urls = relays.map((r, i) => 'wss://store-' + i);
-  const sync = createSync({ vault, records, stores: urls, connect: url => relays[urls.indexOf(url)].socket(), onRemote: (k, id, d) => heard.push([k, id, d]), pace: 0, echo: 40, ...extra });
+  const sync = createSync({ vault, records, stores: urls, connect: url => relays[urls.indexOf(url)].socket(), onRemote: (k, id, d) => heard.push([k, id, d]), pace: 0, echo: 40, every: 0, ...extra });
   const write = (kind, id, d) => {
     const r = records[kind].get(id) || { t: 0 };
     r.d = d; r.dirty = true;
@@ -281,4 +281,55 @@ test('a library\'s note about itself travels like its songs', async () => {
   assert.equal(b.records.meta.get('library').d.name, 'Band');
   assert.equal(b.heard.length, 1);
   a.sync.stop(); b.sync.stop();
+});
+
+test('items go to a store a few at once, then at a steady rate', async () => {
+  const relays = [new FakeRelay()];
+  const a = await device(await keysFor('Band', 'a good password'), relays, { burst: 4, every: 60 });
+  a.sync.start();
+  await a.sync.settle(2000, 50);
+  for (let i = 0; i < 12; i++) a.write('songs', 's' + i, { id: 's' + i, title: 'Song ' + i });
+  await until(() => relays[0].items.size >= 4);
+  await wait(60);
+  assert.ok(relays[0].items.size <= 7, `not all at once (${relays[0].items.size} after a moment)`);
+  await until(() => relays[0].items.size === 12);
+  await until(() => a.sync.state().synced);
+  a.sync.stop();
+});
+
+test('a store that silently drops what is over its limit gets everything in the end', async () => {
+  const relays = [new FakeRelay()];
+  relays[0].quota = 5;
+  const minute = setInterval(() => { relays[0].taken = 0; }, 150);
+  const a = await device(await keysFor('Band', 'a good password'), relays, { answer: 120, rest: 100 });
+  a.sync.start();
+  await a.sync.settle(2000, 50);
+  for (let i = 0; i < 12; i++) a.write('songs', 's' + i, { id: 's' + i, title: 'Song ' + i });
+  await until(() => relays[0].items.size === 5);
+  assert.equal(a.sync.state().synced, false, 'not in step while items are unanswered');
+  await until(() => relays[0].items.size === 12, 8000);
+  await until(() => a.sync.state().synced);
+  clearInterval(minute);
+  a.sync.stop();
+});
+
+test('a store that says slow down is left alone for a while, then gets the rest', async () => {
+  const relays = [new FakeRelay()];
+  relays[0].quota = 5;
+  relays[0].over = 'rate-limited: too many events from your IP (120/60s)';
+  const a = await device(await keysFor('Band', 'a good password'), relays, { rest: 150 });
+  a.sync.start();
+  await a.sync.settle(2000, 50);
+  for (let i = 0; i < 12; i++) a.write('songs', 's' + i, { id: 's' + i, title: 'Song ' + i });
+  await until(() => relays[0].turnedAway > 0);
+  await wait(100);
+  const turnedAway = relays[0].turnedAway;
+  assert.ok(turnedAway <= 7, `each item was refused once at most (${turnedAway})`);
+  assert.equal(a.sync.state().refused, '', 'being asked to slow down is not a refusal');
+  relays[0].taken = 0;
+  relays[0].quota = Infinity;
+  await until(() => relays[0].items.size === 12);
+  assert.equal(relays[0].turnedAway, turnedAway, 'nothing more was sent while the store was left alone');
+  await until(() => a.sync.state().synced);
+  a.sync.stop();
 });

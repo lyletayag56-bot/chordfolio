@@ -1835,17 +1835,25 @@ const STORES = ['wss://nos.lol', 'wss://relay.snort.social', 'wss://relay.nostr.
 const PAGE = 500;
 const PER_SECOND = 20; // new items dated in one second at most: fewer than any store gives in one answer
 const BACKOFF = [2000, 5000, 15000, 30000, 60000];
+// The stores take a limited number of items a minute from one network (100 at one, which says nothing and
+// drops the rest; 120 at another, which refuses them; one bans a sender that keeps on). So a few go at once,
+// the rest one a second, and a store that refuses or stays silent is left alone for a while.
+const BURST = 30;
+const EVERY = 1000;
+const REST = 60000;
+const ANSWER = 20000;
 const keyOf = (kind, id) => kind + '\n' + id;
 
 // records: { songs: Map(id -> rec), sets: Map(id -> rec), meta: Map(id -> rec) }, rec = { t, d, dirty?, seen?, tooLarge? }.
 // The caller owns the maps and saves them when save() is called.
-function createSync({ vault, records, onRemote = () => {}, onProblem = () => {}, onState = () => {}, save = () => {}, stores = STORES, connect = url => new WebSocket(url), now = () => Date.now(), pageSize = PAGE, nameSize = 50, pace = 60, echo = 1500 }) {
-  const links = stores.map(url => ({ url, ws: null, open: false, caught: false, failed: false, have: new Map(), want: new Set(), sent: new Map(), again: new Map(), tries: 0, timer: null, pumping: false, page: null, refused: '' }));
+function createSync({ vault, records, onRemote = () => {}, onProblem = () => {}, onState = () => {}, save = () => {}, stores = STORES, connect = url => new WebSocket(url), now = () => Date.now(), pageSize = PAGE, nameSize = 50, pace = 60, echo = 1500, burst = BURST, every = EVERY, rest = REST, answer = ANSWER }) {
+  const links = stores.map(url => ({ url, ws: null, open: false, caught: false, failed: false, have: new Map(), want: new Set(), sent: new Map(), tokens: burst, tokenAt: Date.now(), restUntil: 0, rests: 0, pumpTimer: null, tries: 0, timer: null, pumping: false, page: null, refused: '' }));
   const labels = new Map();
   const sealed = new Map();
   let running = false;
   let flushTimer = null;
   let healTimer = null;
+  let lateTimer = null;
   let lastSync = 0;
   const watchers = new Set();
   const needs = new Map(); // items asked for by name: key -> label
@@ -1900,11 +1908,38 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
     }
   }
 
+  // How long this store has to be left alone before the next item may go to it.
+  function holdFor(link) {
+    const n = Date.now();
+    if (link.restUntil > n) return link.restUntil - n;
+    link.tokens = Math.min(burst, link.tokens + (every ? (n - link.tokenAt) / every : burst));
+    link.tokenAt = n;
+    return link.tokens >= 1 ? 0 : Math.ceil((1 - link.tokens) * every);
+  }
+
+  function pumpIn(link, ms) {
+    clearTimeout(link.pumpTimer);
+    link.pumpTimer = setTimeout(() => pump(link), ms);
+  }
+
+  // The store has had enough for now: nothing more goes to it for a while, longer each time in a row.
+  function leaveAlone(link) {
+    const n = Date.now();
+    if (link.restUntil > n) return;
+    link.rests = Math.min(link.rests + 1, 5);
+    link.restUntil = n + rest * 2 ** (link.rests - 1);
+    link.tokens = 0;
+    link.tokenAt = link.restUntil;
+    if (running && link.open) pumpIn(link, link.restUntil - n);
+  }
+
   async function pump(link) {
     if (link.pumping) return;
     link.pumping = true;
     try {
       while (running && link.open && link.caught && link.want.size) {
+        const hold = holdFor(link);
+        if (hold > 0) { pumpIn(link, hold); break; }
         const key = link.want.values().next().value;
         link.want.delete(key);
         const r = rec(key);
@@ -1913,13 +1948,30 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
         if ((link.have.get(await label(kind, id)) || 0) >= r.t) continue;
         const event = await eventFor(key);
         if (!event || !link.open) continue;
-        link.sent.set(event.id, { key, t: r.t });
+        link.tokens -= 1;
+        link.sent.set(event.id, { key, t: r.t, at: Date.now() });
         try { link.ws.send(JSON.stringify(['EVENT', event])); } catch { link.sent.delete(event.id); link.want.add(key); break; }
         if (pace) await new Promise(r2 => setTimeout(r2, pace));
       }
     } finally {
       link.pumping = false;
       changed();
+    }
+  }
+
+  // An item a store never answered for was most likely dropped: it goes again later.
+  function late() {
+    const n = Date.now();
+    for (const link of links) {
+      if (!link.open) continue;
+      let any = false;
+      for (const [id, s] of link.sent) {
+        if (n - s.at < answer) continue;
+        link.sent.delete(id);
+        link.want.add(s.key);
+        any = true;
+      }
+      if (any) { leaveAlone(link); changed(); }
     }
   }
 
@@ -2065,12 +2117,12 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
       const [kind, id] = s.key.split('\n');
       if (m[2]) {
         label(kind, id).then(lab => { if ((link.have.get(lab) || 0) < s.t) link.have.set(lab, s.t); changed(); });
-        link.again.delete(s.key);
+        link.rests = 0;
         link.refused = '';
-      } else if (/rate|slow|busy|try again/i.test(String(m[3])) && (link.again.get(s.key) || 0) < 5) {
-        const n = (link.again.get(s.key) || 0) + 1;
-        link.again.set(s.key, n);
-        setTimeout(() => { if (running && link.open) { link.want.add(s.key); pump(link); } }, 4000 * n);
+      } else if (/rate|slow|busy|too many|too much|try again|banned/i.test(String(m[3]))) {
+        // asked to slow down: the item goes again once the store has been left alone for a while
+        link.want.add(s.key);
+        leaveAlone(link);
       } else {
         link.refused = String(m[3] || 'refused').slice(0, 160);
       }
@@ -2103,6 +2155,7 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
     link.caught = false;
     link.failed = true;
     link.page = null;
+    clearTimeout(link.pumpTimer);
     for (const s of link.sent.values()) link.want.add(s.key);
     link.sent.clear();
     retry(link);
@@ -2128,6 +2181,7 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
       for (const link of links) open(link);
       flush();
       healTimer = setInterval(() => { for (const link of links) if (link.open && link.caught) heal(link); }, 120000);
+      lateTimer = setInterval(late, Math.max(50, Math.min(5000, answer / 4)));
       if (typeof window !== 'undefined') {
         window.addEventListener('online', wake);
         document.addEventListener('visibilitychange', onVisible);
@@ -2138,8 +2192,10 @@ function createSync({ vault, records, onRemote = () => {}, onProblem = () => {},
       clearTimeout(flushTimer);
       clearTimeout(needTimer);
       clearInterval(healTimer);
+      clearInterval(lateTimer);
       for (const link of links) {
         clearTimeout(link.timer);
+        clearTimeout(link.pumpTimer);
         const ws = link.ws;
         link.ws = null;
         link.open = false;
