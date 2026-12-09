@@ -3,15 +3,26 @@ import { esc } from './util.js';
 import { copyText } from './platform.js';
 
 let toastTimer = null;
-export function toast(message, { action, onAction, ms = 3800 } = {}) {
+let toastAt = 0;
+// A short note at the foot of the page. It goes after a few seconds, when it is pressed, or when the page changes.
+export function toast(message, { action, onAction, ms = 2800 } = {}) {
   const el = document.getElementById('toast');
   if (!el) return;
   el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button" class="tbtn">${esc(action)}</button>` : ''}`;
   el.classList.add('show');
-  const hide = () => el.classList.remove('show');
-  if (action) el.querySelector('button').addEventListener('click', () => { hide(); onAction && onAction(); });
+  toastAt = Date.now();
+  el.onclick = e => { if (!e.target.closest('button')) hideToast(); };
+  if (action) el.querySelector('button').addEventListener('click', () => { hideToast(); onAction && onAction(); });
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hide, action ? 8000 : ms);
+  toastTimer = setTimeout(hideToast, action ? Math.max(ms, 4500) : ms);
+}
+
+// olderThan: leave a note that has only just come up (one said on the way to another page).
+export function hideToast(olderThan = 0) {
+  const el = document.getElementById('toast');
+  if (olderThan && Date.now() - toastAt < olderThan) return;
+  clearTimeout(toastTimer);
+  if (el) el.classList.remove('show');
 }
 
 // A modal dialog. Resolves { value, data } for an action, or null when dismissed.

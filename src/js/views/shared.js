@@ -101,6 +101,8 @@ export function addToSetMenu(anchor, ctx, song, key) {
     }
     const set = store.set(setId);
     if (!set) return;
+    // a song goes into a set once
+    if (set.items.some(i => i.songId === song.id)) { toast(`“${song.title}” is already in ${set.name}`, { action: 'Open set', onAction: () => ctx.navigate('set-' + setId) }); return; }
     const d = display(song);
     const item = { songId: song.id };
     if (key && key !== d.written) item.key = key;

@@ -136,7 +136,9 @@ export function mountLibrary(el, ctx) {
     renderRows();
   }
 
+  let wanted = null; // the song the address asks for, which may not have been loaded yet
   function showSong(id) {
+    wanted = id;
     songId = id;
     const target = id || (ctx.wide() ? local.get(LAST_KEY) : null);
     const showId = target && store.song(target) ? target : ctx.wide() ? (visibleSongs()[0] || store.songs()[0] || {}).id : null;
@@ -199,6 +201,8 @@ export function mountLibrary(el, ctx) {
     route(params) { showSong(params.name === 'song' ? params.id : null); },
     update(what) {
       if (what === 'songs' || what === 'status') renderList();
+      // the song the address names was not loaded yet when the page was drawn
+      if (what === 'songs' && wanted && songId !== wanted && store.song(wanted)) showSong(wanted);
       if (songView) songView.update(what);
       if (what === 'songs' && songId && !store.song(songId) && !$lib.classList.contains('has-song')) showSong(null);
     },

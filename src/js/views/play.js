@@ -57,6 +57,7 @@ export function mountPlay(el, ctx, setId) {
             <button type="button" class="ib" data-act="smaller" aria-label="Smaller text">A−</button>
             <button type="button" class="ib" data-act="bigger" aria-label="Larger text">A+</button>
           </span>
+          <button type="button" class="btn" data-act="lyrics" aria-pressed="${!!ctx.view.lyricsOnly}" title="Show the words without the chords">Lyrics<span class="lg"> only</span></button>
           <button type="button" class="btn" data-act="scroll" aria-pressed="${scrolling}">${scrolling ? 'Pause' : 'Scroll'}</button>
           ${fullscreenSupported() ? '<button type="button" class="btn" data-act="full">Full screen</button>' : ''}
         </span>
@@ -147,6 +148,7 @@ export function mountPlay(el, ctx, setId) {
     else if (act === 'prev') go(-1);
     else if (act === 'up' || act === 'down') changeKey(act === 'up' ? 1 : -1);
     else if (act === 'smaller' || act === 'bigger') store.setPrefs({ fontSize: clamp(prefs.fontSize + (act === 'bigger' ? 2 : -2), 13, 44) });
+    else if (act === 'lyrics') { ctx.view.lyricsOnly = !ctx.view.lyricsOnly; render(true); }
     else if (act === 'scroll') { auto.setSpeed(prefs.scrollSpeed); auto.toggle(); }
     else if (act === 'full') toggleFullscreen();
     else if (act === 'use-capo') {

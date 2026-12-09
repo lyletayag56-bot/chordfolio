@@ -3,14 +3,14 @@
 import { createStore } from './store.js';
 import { registerServiceWorker, prepareDownloads, inArtifact } from './platform.js';
 import { esc, session } from './util.js';
-import { closePopover } from './ui.js';
+import { closePopover, hideToast } from './ui.js';
 import { mountLibrary } from './views/songs.js';
 import { mountEditor } from './views/editor.js';
 import { mountImport } from './views/importer.js';
 import { mountSets, mountSet } from './views/sets.js';
 import { mountPlay } from './views/play.js';
 import { mountPrefs } from './views/prefs.js';
-import { receiveSentSong, addWebSong } from './views/webfind.js';
+import { receiveSentSong, addWebSongOnce } from './views/webfind.js';
 import { toast } from './ui.js';
 import { startTheme, toggleTheme, themeShown, watchTheme } from './theme.js';
 
@@ -49,7 +49,16 @@ const TITLE = { songs: 'Songs', import: 'Import', sets: 'Sets', prefs: 'Settings
 
 let current = { name: null, id: null, view: null, hash: '' };
 
+// What a page is about: the set or song its address names. True for a page that names none.
+const targetOf = r => (r.name === 'set' || r.name === 'play' ? !!store.set(r.id) : r.name === 'edit' ? !!store.song(r.id) : true);
+
 function mountFor(r) {
+  // The page is drawn before the saved library has been read (a refresh, a link). Until it has, a set or song
+  // that is not there yet is being loaded, not gone.
+  if (!targetOf(r) && store.status().loading) {
+    $view.innerHTML = '<div class="page"><div class="empty"><p class="muted">Loading…</p></div></div>';
+    return { waiting: true };
+  }
   switch (r.name) {
     case 'songs':
     case 'song': return mountLibrary($view, ctx);
@@ -70,13 +79,14 @@ function mountReceive() {
   $view.innerHTML = '<div class="page"><div class="empty"><h2>Fetching the song…</h2><p>Taking it from the page you were on.</p></div></div>';
   const stop = receiveSentSong(ctx, (song, why) => {
     if (song) {
-      const id = addWebSong(ctx, song);
+      const { id, had } = addWebSongOnce(ctx, song);
       ctx.navigate('song-' + id);
-      toast(`Added “${song.title}”`, { action: 'Undo', onAction: () => { store.deleteSong(id); ctx.navigate('import'); } });
+      if (had) toast(`“${song.title}” is already in your songs`);
+      else toast(`Added “${song.title}”`, { action: 'Undo', onAction: () => { store.deleteSong(id); ctx.navigate('import'); } });
     } else {
       ctx.navigate('import');
-      if (why === 'nochart') toast('No chord chart was found on that page. Select the chart’s text there, then press the button again.', { ms: 9000 });
-      else if (why === 'timeout') toast('The song did not arrive. Go back to its page and press the button again.', { ms: 9000 });
+      if (why === 'nochart') toast('No chord chart was found on that page. Select the chart’s text there, then press the button again.', { ms: 7000 });
+      else if (why === 'timeout') toast('The song did not arrive. Go back to its page and press the button again.', { ms: 7000 });
     }
   });
   return { destroy: stop };
@@ -94,6 +104,8 @@ function route(r, force = false) {
   }
   current.name = r.name;
   current.id = r.id || null;
+  current.missing = !targetOf(r);
+  hideToast(900);
   current.hash = location.hash;
   if (current.view && current.view.route) current.view.route(r);
   document.body.dataset.route = r.name;
@@ -151,6 +163,11 @@ $banner.addEventListener('click', e => { if (e.target.closest('[data-act=dismiss
 
 store.subscribe(what => {
   if (what === 'status') renderStatus();
+  // the set or song this page is about has arrived (or, once loading is over, turns out not to exist)
+  if (current.missing && (what === 'songs' || what === 'sets' || what === 'status')) {
+    const r = parse(location.hash.slice(1));
+    if (targetOf(r) || (current.view && current.view.waiting && !store.status().loading)) route(r, true);
+  }
   if (current.view && current.view.update) current.view.update(what);
   if (what === 'songs' || what === 'sets') {
     const r = parse(location.hash.slice(1));
@@ -189,7 +206,7 @@ route(parse(location.hash.slice(1)));
 renderStatus();
 // said once, after the page reloads into or out of a shared library
 const note = session.get('chordfolio.note', '');
-if (note) { session.set('chordfolio.note', ''); setTimeout(() => toast(note, { ms: 6000 }), 300); }
+if (note) { session.set('chordfolio.note', ''); setTimeout(() => toast(note, { ms: 5000 }), 300); }
 setTimeout(() => {
   store.start();
   prepareDownloads().then(() => { if (current.view && current.view.update) current.view.update('status'); });

@@ -14,12 +14,15 @@ set lists for services, rehearsals and gigs.
   Nashville numbers (1–4–5).
 - **Sets.** A set is the songs for one date, in order, each in the key you will play it. Drag or use the arrows to
   reorder. **Play set** shows one song at a time, full screen: arrow keys or swipes change song, and Page Down
-  scrolls, then moves on at the end of a song, so Bluetooth page-turner pedals work.
+  scrolls, then moves on at the end of a song, so Bluetooth page-turner pedals work. **Lyrics** hides the chords.
+  A song goes into a set once.
 - **Adding songs.** The library starts with 25 hymns, carols and folk songs in the public domain. For anything
   else, on the website version, type the song into **Import** (or press **Search the web** when the song list has
   no match): the versions on Ultimate Guitar are listed, and **Add** puts one in your library. A link to a chord
   page on another site can be pasted into the same box. For pages the search cannot fetch there is an
   **Add to Chordfolio** button for the bookmarks bar, which sends the song from the page you have open.
+  A song the library already holds (the same title by the same artist) is not added a second time; it is
+  opened instead.
   Pasting a chord sheet and opening ChordPro or text files (`.cho`, `.chordpro`, `.crd`, `.pro`, `.txt`) work
   everywhere. A sheet that names a capo ("Capo: 2nd fret") is read as the shapes played with it.
 - **Chords from a recording.** For a song that is on no chord site: choose a sound file, or let Chordfolio listen

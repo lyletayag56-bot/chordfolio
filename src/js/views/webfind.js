@@ -11,6 +11,22 @@ import { webSearch } from './shared.js';
 const KEPT = 'chordfolio.webfind';
 const FIELDS = ['title', 'artist', 'key', 'capo', 'tempo', 'time', 'tags', 'copyright', 'notes', 'content'];
 
+// The song already in the library that is this one: the same title by the same artist, however it is spelled out.
+const plain = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '');
+export function sameSong(ctx, title, artist) {
+  const t = plain(title);
+  const a = /^misc\b/i.test(artist || '') ? '' : plain(artist); // a catch-all artist is dropped when the song is added
+  if (!t) return null;
+  return ctx.store.songs().find(s => plain(s.title) === t && plain(s.artist) === a) || null;
+}
+
+// Adds a song found on the web, once: a song the library already holds is not added again. Returns
+// { id, had } where had says it was there already.
+export function addWebSongOnce(ctx, song) {
+  const there = sameSong(ctx, song.title, song.artist);
+  return there ? { id: there.id, had: true } : { id: addWebSong(ctx, song), had: false };
+}
+
 export function addWebSong(ctx, song) {
   const fields = { id: null };
   for (const f of FIELDS) fields[f] = song[f];
@@ -88,7 +104,9 @@ export function mountWebFind(card, ctx) {
   }
 
   function rowHtml(r, i) {
-    const id = added.get(r.url);
+    const kept = added.get(r.url);
+    const there = kept && ctx.store.song(kept) ? null : sameSong(ctx, r.title, r.artist);
+    const id = there ? there.id : kept;
     const stars = r.votes ? `★ ${r.rating.toFixed(1)} (${r.votes.toLocaleString()})` : '';
     const facts = [r.kind, r.version > 1 ? `version ${r.version}` : '', stars, r.key ? `key of ${r.key}` : ''].filter(Boolean);
     const meta = facts.join(' · ');
@@ -98,7 +116,7 @@ export function mountWebFind(card, ctx) {
         <span class="wr-a">${esc(r.artist)}</span>
         <span class="wr-m">${facts.map(f => `<span>${esc(f)}</span>`).join(' · ')}</span>
       </button>
-      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}">Open</a>` : `<button type="button" class="btn small primary" data-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
+      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}" title="Already in your songs">Open</a>` : `<button type="button" class="btn small primary" data-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
     </li>`;
   }
 
@@ -165,11 +183,11 @@ export function mountWebFind(card, ctx) {
   }
 
   function add(song, url) {
-    const id = addWebSong(ctx, song);
+    const { id, had } = addWebSongOnce(ctx, song);
     added.set(url, id);
     remember();
     renderResults();
-    toast(`Added “${song.title}”`, { action: 'Open', onAction: () => ctx.navigate('song-' + id) });
+    toast(had ? `“${song.title}” is already in your songs` : `Added “${song.title}”`, { action: 'Open', onAction: () => ctx.navigate('song-' + id) });
     return id;
   }
 

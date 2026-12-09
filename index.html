@@ -292,7 +292,7 @@ dialog::backdrop { background: rgba(20, 12, 8, .45); }
 .dlg-b p { margin: 0; }
 .dlg-a { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .copy-area { font: 13px/1.4 var(--f-mono); }
-.toast { position: fixed; left: 50%; bottom: 20px; transform: translate(-50%, 160%); z-index: 60; display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 24px); padding: 10px 10px 10px 18px; border-radius: 12px; background: #1d1916; color: #fff; box-shadow: var(--shadow); transition: transform .2s ease; font-size: 15px; }
+.toast { cursor: pointer; position: fixed; left: 50%; bottom: 20px; transform: translate(-50%, 160%); z-index: 60; display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 24px); padding: 10px 10px 10px 18px; border-radius: 12px; background: #1d1916; color: #fff; box-shadow: var(--shadow); transition: transform .2s ease; font-size: 15px; }
 .toast.show { transform: translate(-50%, 0); }
 .toast:empty { display: none; }
 .tbtn { border: 0; background: rgba(255, 255, 255, .14); color: #fff; font-weight: 700; border-radius: 8px; min-height: 38px; padding: 0 12px; cursor: pointer; }
@@ -421,6 +421,8 @@ body[data-route=play] .toast { bottom: 96px; }
 .ar-k { grid-row: span 2; font: 700 17px var(--f-head); color: var(--chord); }
 .ar-plus { grid-row: span 2; font-weight: 700; font-size: 14px; border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 10px; background: var(--bg); }
 .add-row.has .ar-plus { color: var(--muted); }
+.add-row.has { cursor: default; }
+.add-row.has .ar-t, .add-row.has .ar-a, .add-row.has .ar-k { opacity: .55; }
 .set-notes textarea { font-weight: 400; }
 
 /* --- play ------------------------------------------------------------------------------------------ */
@@ -477,6 +479,10 @@ body[data-route=play] .toast { bottom: 96px; }
   .it-key, .it-nokey { grid-area: key; justify-self: start; margin-bottom: 2px; }
   .it-btns { grid-area: btns; }
   .play-tools .btn[data-act=full] { display: none; }
+  .play-tools { gap: 6px; flex-wrap: nowrap; width: 100%; }
+  .play-tools .btn { padding: 0 11px; flex: 1 1 auto; }
+  .play-tools .ib { min-width: 34px; padding: 0 5px; }
+  .play-tools .tg-v { min-width: 2.1em; }
   .ed-actions { width: 100%; }
   .ed-actions .btn { flex: 1; }
   .it-btns [data-move] { display: none; }
@@ -3134,15 +3140,26 @@ const { esc } = __m["js/util.js"];
 const { copyText } = __m["js/platform.js"];
 
 let toastTimer = null;
-function toast(message, { action, onAction, ms = 3800 } = {}) {
+let toastAt = 0;
+// A short note at the foot of the page. It goes after a few seconds, when it is pressed, or when the page changes.
+function toast(message, { action, onAction, ms = 2800 } = {}) {
   const el = document.getElementById('toast');
   if (!el) return;
   el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button" class="tbtn">${esc(action)}</button>` : ''}`;
   el.classList.add('show');
-  const hide = () => el.classList.remove('show');
-  if (action) el.querySelector('button').addEventListener('click', () => { hide(); onAction && onAction(); });
+  toastAt = Date.now();
+  el.onclick = e => { if (!e.target.closest('button')) hideToast(); };
+  if (action) el.querySelector('button').addEventListener('click', () => { hideToast(); onAction && onAction(); });
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hide, action ? 8000 : ms);
+  toastTimer = setTimeout(hideToast, action ? Math.max(ms, 4500) : ms);
+}
+
+// olderThan: leave a note that has only just come up (one said on the way to another page).
+function hideToast(olderThan = 0) {
+  const el = document.getElementById('toast');
+  if (olderThan && Date.now() - toastAt < olderThan) return;
+  clearTimeout(toastTimer);
+  if (el) el.classList.remove('show');
 }
 
 // A modal dialog. Resolves { value, data } for an action, or null when dismissed.
@@ -3274,7 +3291,7 @@ function menu(anchor, items, onPick, opts = {}) {
   }).join('')}</div>`;
   return popover(anchor, html, { onPick, className: 'menu-pop', align: opts.align || 'end' });
 }
-return { toast, dialog, confirmDialog, copyOrShow, closePopover, popover, menu };
+return { toast, hideToast, dialog, confirmDialog, copyOrShow, closePopover, popover, menu };
 })();
 
 // ---- js/music.js
@@ -4701,6 +4718,8 @@ function addToSetMenu(anchor, ctx, song, key) {
     }
     const set = store.set(setId);
     if (!set) return;
+    // a song goes into a set once
+    if (set.items.some(i => i.songId === song.id)) { toast(`“${song.title}” is already in ${set.name}`, { action: 'Open set', onAction: () => ctx.navigate('set-' + setId) }); return; }
     const d = display(song);
     const item = { songId: song.id };
     if (key && key !== d.written) item.key = key;
@@ -5234,7 +5253,9 @@ function mountLibrary(el, ctx) {
     renderRows();
   }
 
+  let wanted = null; // the song the address asks for, which may not have been loaded yet
   function showSong(id) {
+    wanted = id;
     songId = id;
     const target = id || (ctx.wide() ? local.get(LAST_KEY) : null);
     const showId = target && store.song(target) ? target : ctx.wide() ? (visibleSongs()[0] || store.songs()[0] || {}).id : null;
@@ -5297,6 +5318,8 @@ function mountLibrary(el, ctx) {
     route(params) { showSong(params.name === 'song' ? params.id : null); },
     update(what) {
       if (what === 'songs' || what === 'status') renderList();
+      // the song the address names was not loaded yet when the page was drawn
+      if (what === 'songs' && wanted && songId !== wanted && store.song(wanted)) showSong(wanted);
       if (songView) songView.update(what);
       if (what === 'songs' && songId && !store.song(songId) && !$lib.classList.contains('has-song')) showSong(null);
     },
@@ -5827,6 +5850,22 @@ const { webSearch } = __m["js/views/shared.js"];
 const KEPT = 'chordfolio.webfind';
 const FIELDS = ['title', 'artist', 'key', 'capo', 'tempo', 'time', 'tags', 'copyright', 'notes', 'content'];
 
+// The song already in the library that is this one: the same title by the same artist, however it is spelled out.
+const plain = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '');
+function sameSong(ctx, title, artist) {
+  const t = plain(title);
+  const a = /^misc\b/i.test(artist || '') ? '' : plain(artist); // a catch-all artist is dropped when the song is added
+  if (!t) return null;
+  return ctx.store.songs().find(s => plain(s.title) === t && plain(s.artist) === a) || null;
+}
+
+// Adds a song found on the web, once: a song the library already holds is not added again. Returns
+// { id, had } where had says it was there already.
+function addWebSongOnce(ctx, song) {
+  const there = sameSong(ctx, song.title, song.artist);
+  return there ? { id: there.id, had: true } : { id: addWebSong(ctx, song), had: false };
+}
+
 function addWebSong(ctx, song) {
   const fields = { id: null };
   for (const f of FIELDS) fields[f] = song[f];
@@ -5904,7 +5943,9 @@ function mountWebFind(card, ctx) {
   }
 
   function rowHtml(r, i) {
-    const id = added.get(r.url);
+    const kept = added.get(r.url);
+    const there = kept && ctx.store.song(kept) ? null : sameSong(ctx, r.title, r.artist);
+    const id = there ? there.id : kept;
     const stars = r.votes ? `★ ${r.rating.toFixed(1)} (${r.votes.toLocaleString()})` : '';
     const facts = [r.kind, r.version > 1 ? `version ${r.version}` : '', stars, r.key ? `key of ${r.key}` : ''].filter(Boolean);
     const meta = facts.join(' · ');
@@ -5914,7 +5955,7 @@ function mountWebFind(card, ctx) {
         <span class="wr-a">${esc(r.artist)}</span>
         <span class="wr-m">${facts.map(f => `<span>${esc(f)}</span>`).join(' · ')}</span>
       </button>
-      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}">Open</a>` : `<button type="button" class="btn small primary" data-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
+      ${id && ctx.store.song(id) ? `<a class="btn small" href="#song-${esc(id)}" title="Already in your songs">Open</a>` : `<button type="button" class="btn small primary" data-add="${i}" aria-label="Add ${esc(r.title)}, ${esc(meta)}">Add</button>`}
     </li>`;
   }
 
@@ -5981,11 +6022,11 @@ function mountWebFind(card, ctx) {
   }
 
   function add(song, url) {
-    const id = addWebSong(ctx, song);
+    const { id, had } = addWebSongOnce(ctx, song);
     added.set(url, id);
     remember();
     renderResults();
-    toast(`Added “${song.title}”`, { action: 'Open', onAction: () => ctx.navigate('song-' + id) });
+    toast(had ? `“${song.title}” is already in your songs` : `Added “${song.title}”`, { action: 'Open', onAction: () => ctx.navigate('song-' + id) });
     return id;
   }
 
@@ -6112,7 +6153,7 @@ function receiveSentSong(ctx, onDone) {
   say();
   return () => { if (!done) { done = true; clearInterval(ping); clearTimeout(giveUp); window.removeEventListener('message', onMessage); } };
 }
-return { addWebSong, mountWebFind, bookmarklet, mountBrowserButton, receiveSentSong };
+return { sameSong, addWebSongOnce, addWebSong, mountWebFind, bookmarklet, mountBrowserButton, receiveSentSong };
 })();
 
 // ---- js/hear.js
@@ -7863,7 +7904,7 @@ function mountSet(el, ctx, setId) {
       const has = inSet.has(song.id);
       return `<li><button type="button" class="add-row${has ? ' has' : ''}" data-add="${esc(song.id)}">
         <span class="ar-t">${esc(song.title)}</span><span class="ar-a">${esc(song.artist || '')}</span><span class="ar-k">${esc(d.key)}</span>
-        <span class="ar-plus">${has ? 'Add again' : 'Add'}</span>
+        <span class="ar-plus">${has ? 'In this set' : 'Add'}</span>
       </button></li>`;
     }).join('') : `<li class="none muted">No songs match “${esc(addQuery)}”.</li>`;
   }
@@ -8013,8 +8054,10 @@ function mountSet(el, ctx, setId) {
     const add = e.target.closest('[data-add]');
     if (add) {
       const set = current();
-      setItems([...set.items, { id: uid('i'), songId: add.dataset.add }]);
       const song = store.song(add.dataset.add);
+      // a song goes into a set once
+      if (set.items.some(i => i.songId === add.dataset.add)) { toast(`“${song ? song.title : 'That song'}” is already in this set`); return; }
+      setItems([...set.items, { id: uid('i'), songId: add.dataset.add }]);
       toast(`Added “${song ? song.title : 'song'}”`);
       return;
     }
@@ -8140,6 +8183,7 @@ function mountPlay(el, ctx, setId) {
             <button type="button" class="ib" data-act="smaller" aria-label="Smaller text">A−</button>
             <button type="button" class="ib" data-act="bigger" aria-label="Larger text">A+</button>
           </span>
+          <button type="button" class="btn" data-act="lyrics" aria-pressed="${!!ctx.view.lyricsOnly}" title="Show the words without the chords">Lyrics<span class="lg"> only</span></button>
           <button type="button" class="btn" data-act="scroll" aria-pressed="${scrolling}">${scrolling ? 'Pause' : 'Scroll'}</button>
           ${fullscreenSupported() ? '<button type="button" class="btn" data-act="full">Full screen</button>' : ''}
         </span>
@@ -8230,6 +8274,7 @@ function mountPlay(el, ctx, setId) {
     else if (act === 'prev') go(-1);
     else if (act === 'up' || act === 'down') changeKey(act === 'up' ? 1 : -1);
     else if (act === 'smaller' || act === 'bigger') store.setPrefs({ fontSize: clamp(prefs.fontSize + (act === 'bigger' ? 2 : -2), 13, 44) });
+    else if (act === 'lyrics') { ctx.view.lyricsOnly = !ctx.view.lyricsOnly; render(true); }
     else if (act === 'scroll') { auto.setSpeed(prefs.scrollSpeed); auto.toggle(); }
     else if (act === 'full') toggleFullscreen();
     else if (act === 'use-capo') {
@@ -8588,14 +8633,14 @@ __m["js/main.js"] = (() => {
 const { createStore } = __m["js/store.js"];
 const { registerServiceWorker, prepareDownloads, inArtifact } = __m["js/platform.js"];
 const { esc, session } = __m["js/util.js"];
-const { closePopover } = __m["js/ui.js"];
+const { closePopover, hideToast } = __m["js/ui.js"];
 const { mountLibrary } = __m["js/views/songs.js"];
 const { mountEditor } = __m["js/views/editor.js"];
 const { mountImport } = __m["js/views/importer.js"];
 const { mountSets, mountSet } = __m["js/views/sets.js"];
 const { mountPlay } = __m["js/views/play.js"];
 const { mountPrefs } = __m["js/views/prefs.js"];
-const { receiveSentSong, addWebSong } = __m["js/views/webfind.js"];
+const { receiveSentSong, addWebSongOnce } = __m["js/views/webfind.js"];
 const { toast } = __m["js/ui.js"];
 const { startTheme, toggleTheme, themeShown, watchTheme } = __m["js/theme.js"];
 
@@ -8634,7 +8679,16 @@ const TITLE = { songs: 'Songs', import: 'Import', sets: 'Sets', prefs: 'Settings
 
 let current = { name: null, id: null, view: null, hash: '' };
 
+// What a page is about: the set or song its address names. True for a page that names none.
+const targetOf = r => (r.name === 'set' || r.name === 'play' ? !!store.set(r.id) : r.name === 'edit' ? !!store.song(r.id) : true);
+
 function mountFor(r) {
+  // The page is drawn before the saved library has been read (a refresh, a link). Until it has, a set or song
+  // that is not there yet is being loaded, not gone.
+  if (!targetOf(r) && store.status().loading) {
+    $view.innerHTML = '<div class="page"><div class="empty"><p class="muted">Loading…</p></div></div>';
+    return { waiting: true };
+  }
   switch (r.name) {
     case 'songs':
     case 'song': return mountLibrary($view, ctx);
@@ -8655,13 +8709,14 @@ function mountReceive() {
   $view.innerHTML = '<div class="page"><div class="empty"><h2>Fetching the song…</h2><p>Taking it from the page you were on.</p></div></div>';
   const stop = receiveSentSong(ctx, (song, why) => {
     if (song) {
-      const id = addWebSong(ctx, song);
+      const { id, had } = addWebSongOnce(ctx, song);
       ctx.navigate('song-' + id);
-      toast(`Added “${song.title}”`, { action: 'Undo', onAction: () => { store.deleteSong(id); ctx.navigate('import'); } });
+      if (had) toast(`“${song.title}” is already in your songs`);
+      else toast(`Added “${song.title}”`, { action: 'Undo', onAction: () => { store.deleteSong(id); ctx.navigate('import'); } });
     } else {
       ctx.navigate('import');
-      if (why === 'nochart') toast('No chord chart was found on that page. Select the chart’s text there, then press the button again.', { ms: 9000 });
-      else if (why === 'timeout') toast('The song did not arrive. Go back to its page and press the button again.', { ms: 9000 });
+      if (why === 'nochart') toast('No chord chart was found on that page. Select the chart’s text there, then press the button again.', { ms: 7000 });
+      else if (why === 'timeout') toast('The song did not arrive. Go back to its page and press the button again.', { ms: 7000 });
     }
   });
   return { destroy: stop };
@@ -8679,6 +8734,8 @@ function route(r, force = false) {
   }
   current.name = r.name;
   current.id = r.id || null;
+  current.missing = !targetOf(r);
+  hideToast(900);
   current.hash = location.hash;
   if (current.view && current.view.route) current.view.route(r);
   document.body.dataset.route = r.name;
@@ -8736,6 +8793,11 @@ $banner.addEventListener('click', e => { if (e.target.closest('[data-act=dismiss
 
 store.subscribe(what => {
   if (what === 'status') renderStatus();
+  // the set or song this page is about has arrived (or, once loading is over, turns out not to exist)
+  if (current.missing && (what === 'songs' || what === 'sets' || what === 'status')) {
+    const r = parse(location.hash.slice(1));
+    if (targetOf(r) || (current.view && current.view.waiting && !store.status().loading)) route(r, true);
+  }
   if (current.view && current.view.update) current.view.update(what);
   if (what === 'songs' || what === 'sets') {
     const r = parse(location.hash.slice(1));
@@ -8774,7 +8836,7 @@ route(parse(location.hash.slice(1)));
 renderStatus();
 // said once, after the page reloads into or out of a shared library
 const note = session.get('chordfolio.note', '');
-if (note) { session.set('chordfolio.note', ''); setTimeout(() => toast(note, { ms: 6000 }), 300); }
+if (note) { session.set('chordfolio.note', ''); setTimeout(() => toast(note, { ms: 5000 }), 300); }
 setTimeout(() => {
   store.start();
   prepareDownloads().then(() => { if (current.view && current.view.update) current.view.update('status'); });

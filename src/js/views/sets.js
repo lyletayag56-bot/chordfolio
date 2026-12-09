@@ -177,7 +177,7 @@ export function mountSet(el, ctx, setId) {
       const has = inSet.has(song.id);
       return `<li><button type="button" class="add-row${has ? ' has' : ''}" data-add="${esc(song.id)}">
         <span class="ar-t">${esc(song.title)}</span><span class="ar-a">${esc(song.artist || '')}</span><span class="ar-k">${esc(d.key)}</span>
-        <span class="ar-plus">${has ? 'Add again' : 'Add'}</span>
+        <span class="ar-plus">${has ? 'In this set' : 'Add'}</span>
       </button></li>`;
     }).join('') : `<li class="none muted">No songs match “${esc(addQuery)}”.</li>`;
   }
@@ -327,8 +327,10 @@ export function mountSet(el, ctx, setId) {
     const add = e.target.closest('[data-add]');
     if (add) {
       const set = current();
-      setItems([...set.items, { id: uid('i'), songId: add.dataset.add }]);
       const song = store.song(add.dataset.add);
+      // a song goes into a set once
+      if (set.items.some(i => i.songId === add.dataset.add)) { toast(`“${song ? song.title : 'That song'}” is already in this set`); return; }
+      setItems([...set.items, { id: uid('i'), songId: add.dataset.add }]);
       toast(`Added “${song ? song.title : 'song'}”`);
       return;
     }
