@@ -148,7 +148,7 @@ keeps apart from other sites (cross-origin isolated). GitHub Pages cannot ask fo
 (`sw.js`) asks for it on the address that ends in `?parts`, which is where the part player opens. On the first
 visit, before the offline copy is in place, it splits on one core.
 
-**Keeping them.** A split song is kept in the browser, about 60 MB a minute, so the same song is never split
+**Keeping them.** A split song is kept in the browser, about 64 MB a minute, so the same song is never split
 twice; **Kept on this device** lists them, to open again or delete.
 
 **Another key.** The key changer (`src/js/keyshift.js`) moves every part except the drums up or down by

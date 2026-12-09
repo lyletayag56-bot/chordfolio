@@ -18,7 +18,7 @@ const ACCEPT = 'audio/*,video/mp4,video/webm,.mp3,.m4a,.wav,.ogg,.oga,.flac,.aac
 const LABEL = { vocals: 'Voice', drums: 'Drums', bass: 'Bass', guitar: 'Guitar', piano: 'Piano', other: 'Everything else' };
 const ORDER = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
 const KEPT_VOICE = 'chordfolio.voice';
-const MB = 1024 * 1024;
+const MB = 1e6; // megabytes as the sizes in the text are given
 
 export const partsUsable = partsAvailable && playerAvailable && !inArtifact;
 
@@ -437,7 +437,7 @@ export function mountParts(el, ctx) {
         <button type="button" class="btn small" data-open="${esc(x.id)}"${S.song && S.song.id === x.id ? ' disabled' : ''}>Open</button>
         <button type="button" class="ib" data-delete="${esc(x.id)}" aria-label="Delete ${esc(x.name)}" title="Delete">✕</button>
       </li>`).join('')}</ul>
-      <p class="muted small">${plural(list.length, 'song')}, ${Math.round(total / MB)} MB in all. A split song takes about 60 MB a minute; delete the ones you are done with.</p>`;
+      <p class="muted small">${plural(list.length, 'song')}, ${Math.round(total / MB)} MB in all. A split song takes about 64 MB a minute; delete the ones you are done with.</p>`;
   }
 
   const draw = what => {

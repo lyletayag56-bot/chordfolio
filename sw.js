@@ -1,7 +1,7 @@
 // Offline copy of Chordfolio. Pages and icons: network first, then the saved copy; fonts: the saved copy first.
 // The part player's page (?parts) is also kept apart from other sites (cross-origin isolation, which GitHub Pages
 // cannot ask for itself), so its splitter may run on several threads.
-const CACHE = 'chordfolio-625e2c1789';
+const CACHE = 'chordfolio-edcf9ebbd4';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
