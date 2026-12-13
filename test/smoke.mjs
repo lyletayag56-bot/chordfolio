@@ -847,6 +847,24 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await context.close();
 }
 
+// ---- a tablet held upright: the chart in two columns -----------------------------------------
+{
+  step = 'tablet upright';
+  const columns = page => page.evaluate(() => new Set([...document.querySelectorAll('.chart .sec')].map(x => Math.round(x.getBoundingClientRect().left))).size);
+  for (const [width, height, want] of [[744, 1133, 2], [820, 1180, 2], [600, 960, 1]]) {
+    const { context, page } = await open({ viewport: { width, height }, hasTouch: true });
+    await page.goto(base + '#song-pd-amazing-grace');
+    await page.waitForSelector('.chart .sec');
+    assert.equal(await columns(page), want, `the song page at ${width} wide`);
+    await page.goto(base + '#play-sample-sunday');
+    await page.waitForSelector('.play-song .chart .sec');
+    assert.equal(await columns(page), want, `playing a set at ${width} wide`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'nothing sticks out sideways');
+    if (width === 820) await shot(page, 'tablet-upright-play');
+    await context.close();
+  }
+}
+
 // ---- phone ---------------------------------------------------------------------------------
 {
   step = 'phone';

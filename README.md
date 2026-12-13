@@ -8,7 +8,7 @@ set lists for services, rehearsals and gigs.
 ## What it does
 
 - **Songs.** Search by title, artist or any line of the words. Each chart shows chords over the words, in two
-  columns on a wide screen, with diagrams for guitar, ukulele or piano (tap a chord in the chart for a larger one).
+  columns on a tablet or wider screen, with diagrams for guitar, ukulele or piano (tap a chord in the chart for a larger one).
 - **Key and capo.** Move a song up or down by semitones, or pick a key. Set a capo and the chart shows the shapes
   to play. When a capo would let you play in easy open shapes, a tip offers it. Chords can also be shown as
   Nashville numbers (1–4–5).
