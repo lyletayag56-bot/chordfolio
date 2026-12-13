@@ -238,6 +238,20 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   assert.match(await page.locator('.song-t').textContent(), /Test Song/);
   assert.match(page.url(), /#song-test-song-[a-z0-9]{4}$/);
 
+  step = 'chords on bars of strokes';
+  await go(page, 'new');
+  await page.waitForSelector('#ed-content');
+  await page.fill('input[name=title]', 'Bars Song');
+  await page.fill('#ed-content', '{comment: Intro}\n[Am7]| [Gadd4/B]/ [Fmaj9]/ / | / / / |\n[Gadd4]/ [Am7]/ | [F]/ / | [Gsus4]/ / |\n');
+  await page.waitForTimeout(400);
+  await page.click('[data-act=save]');
+  await page.waitForSelector('.song .chart .ln.bars');
+  assert.equal(await page.evaluate(() => {
+    const chs = [...document.querySelectorAll('.ln.bars .ch:not(.e)')].map(c => c.getBoundingClientRect());
+    return chs.filter((c, i) => i && Math.abs(c.top - chs[i - 1].top) < 2 && c.left < chs[i - 1].right - 1).length;
+  }), 0, 'long chords over quick strokes do not run into each other');
+  await shot(page, 'desktop-bars');
+
   step = 'import';
   await go(page, 'import');
   await page.waitForSelector('#paste-text');
@@ -333,14 +347,15 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   assert.match(await page.locator('#toast').textContent(), /Removed[\s\S]*Undo/);
   await page.waitForTimeout(3000);
   assert.equal(await page.locator('#toast.show').count(), 1, 'long enough to press Undo');
-  await page.waitForSelector('#toast:not(.show)', { timeout: 2500 });
+  await page.waitForSelector('#toast:not(.show)', { state: 'attached', timeout: 2500 });
+  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('toast')).visibility), 'hidden', 'a note that has gone cannot be seen or pressed (play mode shows notes higher up)');
   await page.click('[data-act=add]');
   await page.fill('#add-q', 'river');
   await page.waitForTimeout(250);
   await page.locator('.add-row').first().click();
   await page.waitForSelector('#toast.show');
   await page.click('#toast span');
-  await page.waitForSelector('#toast:not(.show)', { timeout: 1000 });
+  await page.waitForSelector('#toast:not(.show)', { state: 'attached', timeout: 1000 });
   assert.equal(await page.locator('ol.items li.it').count(), inSet, 'the song is back in the set');
   await page.click('[data-act=add-done]');
 
