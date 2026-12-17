@@ -16,6 +16,11 @@ set lists for services, rehearsals and gigs.
   reorder. **Play set** shows one song at a time, full screen: arrow keys or swipes change song, and Page Down
   scrolls, then moves on at the end of a song, so Bluetooth page-turner pedals work. **Lyrics** hides the chords.
   A song goes into a set once.
+- **A song changed for one set only.** The pencil on a set's row opens that song for that set alone: take parts
+  out, repeat or reorder them, change chords, rename it. The song in your library stays as it is, and so does
+  the same song in other sets. **Add parts of another song** puts the verses or choruses you tick into the chart,
+  in the key you choose, to make one chart of two songs (a medley). **Chords − +** moves every chord, or only
+  the chords in the lines you select. The row is marked "Set version", and you can go back to the library song.
 - **Adding songs.** The library starts with 25 hymns, carols and folk songs in the public domain. For anything
   else, on the website version, type the song into **Import** (or press **Search the web** when the song list has
   no match): the versions on Ultimate Guitar are listed, and **Add** puts one in your library. A link to a chord

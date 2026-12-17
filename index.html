@@ -315,6 +315,23 @@ body[data-route=play] .toast { bottom: 96px; }
 .cho-l { font-weight: 700; font-size: 14px; margin-right: 6px; }
 #ed-content, #paste-text { font: 15px/1.5 var(--f-mono); min-height: 360px; }
 .convert { margin: 0; padding: 10px 12px; background: var(--sel); border-radius: 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+/* A song as one set plays it (arrange.js) */
+.own-note { margin: -4px 0 16px; padding: 10px 14px; background: var(--sel); border-radius: 12px; }
+.own-note .link { margin-left: 6px; }
+.own-tools { gap: 8px 10px; }
+.own-tools .tg { min-height: 40px; }
+.own-tools .tg .ib { height: 36px; }
+.own-tools .tg-v { font-size: 14px; padding: 0 2px; }
+.ap-find input { width: 100%; }
+.ap-songs { max-height: min(46vh, 380px); }
+.ap-song { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; font-size: 18px; }
+.ap-list { list-style: none; margin: 0; padding: 0; max-height: min(40vh, 340px); overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; }
+.ap-list li + li { border-top: 1px solid var(--line); }
+.ap-list .check { padding: 4px 12px; flex-wrap: wrap; gap: 0 10px; }
+.ap-n { font-weight: 700; }
+.ap-w { flex: 1 1 100%; padding-left: 30px; margin-top: -6px; padding-bottom: 6px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-opts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ap-opts .wide { grid-column: span 1; }
 .help { font-size: 14px; color: var(--muted); }
 .help summary { cursor: pointer; font-weight: 700; color: var(--ink); min-height: 32px; display: flex; align-items: center; }
 .help ul { margin: 6px 0 0; padding-left: 20px; }
@@ -414,6 +431,9 @@ body[data-route=play] .toast { bottom: 96px; }
 .it-a { font-size: 14px; color: var(--muted); }
 .it-key select { width: auto; min-height: 40px; padding: 4px 8px; font-weight: 700; font-size: 15px; }
 .it-btns { display: flex; gap: 2px; }
+.it-btns a.ib { display: inline-flex; align-items: center; justify-content: center; color: inherit; text-decoration: none; }
+.it-own { display: inline-block; font-size: 12px; font-weight: 700; color: var(--chord); border: 1px solid currentColor; border-radius: 999px; padding: 0 8px; line-height: 1.6; margin-right: 8px; white-space: nowrap; }
+.facts .it-own { margin-right: 0; }
 .items .none { padding: 18px 4px; }
 .adder { border: 1px solid var(--line-2); border-radius: 14px; padding: 12px; margin-bottom: 18px; background: var(--pane); }
 .adder-head { display: flex; gap: 8px; }
@@ -2429,7 +2449,7 @@ const ERRORS = {
   revoked: 'The connection to your saved library was lost. Changes made now will not be saved.',
   resource_exhausted: 'Saving is busy. Your last change may not have been saved; try it again in a moment.',
   local: 'This browser would not save your changes (storage is full or blocked).',
-  too_large: 'One song is too long to share. It is kept on this device only; shorten it to share it.',
+  too_large: 'One song or set is too long to share. It is kept on this device only; shorten it to share it.',
 };
 
 function sanitizeSong(raw) {
@@ -2445,6 +2465,10 @@ function sanitizeSong(raw) {
   }
   return out;
 }
+
+// The longest chart a set keeps as its own version of a song. A set is shared as one piece, so this is kept
+// well under what the shared stores take (see MAX_SEALED in vault.js).
+const OWN_MAX = 20000;
 
 // A fault once made a set take a press on a web result's Add button as a song of its own, and keep the
 // result's place in the list ("0", "1", …) as that song. No song has ever had such a name: they are left out.
@@ -2465,6 +2489,10 @@ function sanitizeSet(raw) {
       const item = { id, songId: String(i.songId) };
       if (i.key) item.key = String(i.key);
       if (i.notes) item.notes = String(i.notes);
+      // the song as changed for this set only (see views/arrange.js): its own words and chords, title and key
+      if (i.own && typeof i.own === 'object' && typeof i.own.content === 'string') {
+        item.own = { title: String(i.own.title || '').slice(0, 200), key: String(i.own.key || '').slice(0, 8), content: i.own.content.slice(0, OWN_MAX) };
+      }
       return item;
     }),
   };
@@ -3186,7 +3214,7 @@ function createStore({ today = new Date() } = {}) {
     isBuiltinSong: id => builtinSongs.has(id),
   };
 }
-return { PREF_DEFAULTS, SONG_FIELDS, createStore };
+return { PREF_DEFAULTS, SONG_FIELDS, OWN_MAX, createStore };
 })();
 
 // ---- js/ui.js
@@ -3611,7 +3639,7 @@ return { KEY_CHOICES, mod12, noteToPc, parseChord, isChordToken, isNoChord, isCh
 // ---- js/chordpro.js
 __m["js/chordpro.js"] = (() => {
 // ChordPro: parse, build, convert from "chords over lyrics" text, and export as plain text.
-const { parseChord, isChordLine, isChordToken, isNoChord } = __m["js/music.js"];
+const { parseChord, isChordLine, isChordToken, isNoChord, guessKey, keySpelling, transposeKey, transposeChord } = __m["js/music.js"];
 
 const ALIASES = {
   t: 'title', st: 'subtitle', c: 'comment', ci: 'comment_italic', cb: 'comment_box',
@@ -3761,6 +3789,102 @@ function chordsOf(parsed) {
     }
   }
   return out;
+}
+
+// The parts of a chart as it is written, so that some of them can be picked out and put into another chart.
+// Each part: { label, kind, from, to, lines, words, repeats }. from and to are line numbers in the text (to is
+// the line after the part). A named section is one part; words with no section name are split at blank lines.
+// lines are the part's own lines, without the line that names it. repeats is set on a part that is only a
+// "{chorus}" cue: the chorus part it stands for.
+function splitParts(text) {
+  const src = normalizeText(text).split('\n').map(l => l.replace(/\s+$/, ''));
+  const parts = [];
+  let cur = null;
+  let lastChorus = null;
+  const open = (how, kind, label, at) => { cur = { how, kind, label: label || '', from: at, to: at, lines: [] }; };
+  const close = () => {
+    if (!cur) return;
+    const p = cur;
+    cur = null;
+    while (p.lines.length && !p.lines[0].trim()) p.lines.shift();
+    while (p.lines.length && !p.lines[p.lines.length - 1].trim()) p.lines.pop();
+    if (!p.lines.length && !p.label) return;
+    const cues = p.lines.filter(l => { const d = parseDirective(l); return d && d.name === 'chorus'; });
+    if (cues.length && cues.length === p.lines.filter(l => l.trim()).length) {
+      if (!lastChorus) return;
+      p.repeats = lastChorus;
+    }
+    const first = p.lines.find(l => !parseDirective(l) && l.replace(/\[[^\]]*\]/g, '').trim());
+    p.words = first ? first.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim() : '';
+    if (p.kind === 'chorus' && !p.repeats) lastChorus = p;
+    delete p.how;
+    parts.push(p);
+  };
+  const add = (line, i) => { cur.lines.push(line); if (line.trim()) cur.to = i + 1; };
+
+  src.forEach((line, i) => {
+    const d = parseDirective(line);
+    if (cur && cur.how === 'wrapped' && (cur.kind === 'tab' || cur.kind === 'grid')) {
+      if (d && d.name.startsWith('end_of_')) { cur.to = i + 1; close(); } else add(line, i);
+      return;
+    }
+    if (/^#/.test(line)) return;
+    if (d) {
+      const isMeta = META_DIRECTIVES.includes(d.name) || d.name === 'meta';
+      if (isMeta) return;
+      if (d.name.startsWith('start_of_')) { close(); open('wrapped', d.name.slice(9), d.value, i); cur.to = i + 1; return; }
+      if (d.name.startsWith('end_of_')) { if (cur) { cur.to = i + 1; close(); } return; }
+      if (!cur) open('loose', 'none', '', i);
+      add(line, i);
+      return;
+    }
+    const header = !(cur && cur.how === 'wrapped') && matchSectionHeader(line);
+    if (header) { close(); open('named', sectionKind(header), header, i); cur.to = i + 1; return; }
+    if (!line.trim()) {
+      if (cur && cur.how === 'loose') close();
+      else if (cur) cur.lines.push('');
+      return;
+    }
+    if (!cur) open('loose', 'none', '', i);
+    add(line, i);
+  });
+  close();
+  return parts;
+}
+
+const PART_NAME = { chorus: 'Chorus', bridge: 'Bridge', tab: 'Tab', grid: 'Grid' };
+
+// What to call a part in a list: its name, or its first words.
+function partName(part) {
+  if (part.repeats) return (part.repeats.label || 'Chorus') + ' (again)';
+  if (part.label) return part.label;
+  if (PART_NAME[part.kind]) return PART_NAME[part.kind];
+  if (part.words) return '“' + (part.words.length > 44 ? part.words.slice(0, 42).replace(/\s+\S*$/, '') + '…' : part.words) + '”';
+  const note = part.lines.map(parseDirective).find(d => d && d.value);
+  return note ? 'Note: ' + note.value : 'Chords only';
+}
+
+// A part written out so that it stands on its own wherever it is put: wrapped as a section, and with a
+// "{chorus}" cue replaced by the chorus it meant. note becomes the part's first line.
+function partText(part, { note = '' } = {}) {
+  const p = part.repeats || part;
+  const kind = p.kind === 'none' ? 'verse' : p.kind;
+  const tabs = kind === 'tab' || kind === 'grid';
+  const lines = p.lines.map(l => {
+    const d = !tabs && parseDirective(l);
+    return d && d.name === 'chorus' ? '{c: Chorus}' : l;
+  });
+  return [`{start_of_${kind}${p.label ? ': ' + p.label : ''}}`, ...(note && !tabs ? [`{c: ${note}}`] : []), ...lines, `{end_of_${kind}}`].join('\n');
+}
+
+// Chart text with every chord moved up or down by a number of semitones. toKey is the key the result is in,
+// for naming sharps and flats; without it the key is taken from the first chord. [*notes] are left as they are.
+function shiftChords(text, semis, toKey) {
+  if (!semis || semis % 12 === 0) return text;
+  const found = [];
+  String(text).replace(/\[([^[\]]+)\]/g, (m, c) => { if (!c.startsWith('*')) found.push(c.trim()); return m; });
+  const spelling = keySpelling(toKey || transposeKey(guessKey(found), semis) || 'C');
+  return String(text).replace(/\[([^[\]]+)\]/g, (m, c) => (c.startsWith('*') ? m : '[' + transposeChord(c.trim(), semis, spelling) + ']'));
 }
 
 // Pull metadata directives out of a ChordPro text: { meta, body }
@@ -4025,7 +4149,7 @@ function lyricsText(content) {
     .map(l => l.replace(/\[[^\]]*\]/g, ''))
     .join('\n');
 }
-return { META_DIRECTIVES, normalizeText, parseDirective, matchSectionHeader, sectionKind, parseLyricLine, parseChordPro, chordsOf, extractMeta, buildChordPro, isTabLine, chordsOverLyricsToChordPro, detectFormat, sniffHeader, toPlainText, lyricsText };
+return { META_DIRECTIVES, normalizeText, parseDirective, matchSectionHeader, sectionKind, parseLyricLine, parseChordPro, chordsOf, splitParts, partName, partText, shiftChords, extractMeta, buildChordPro, isTabLine, chordsOverLyricsToChordPro, detectFormat, sniffHeader, toPlainText, lyricsText };
 })();
 
 // ---- js/search.js
@@ -4719,10 +4843,32 @@ function songChordPro(song, opts = {}) {
   return buildChordPro({ ...song, key: d.key || song.key, capo: d.capo, content: transposedChordPro(song, map) });
 }
 
+// The song a row of a set shows: the library song, or the set's own version of it (see arrange.js). A set's
+// own version has its words and chords, title and key; the rest comes from the library song, and it still
+// shows when that song has gone.
+function itemSong(store, item) {
+  const base = store.song(item.songId);
+  if (!item.own) return base;
+  return {
+    artist: '', time: '', tempo: null, capo: 0, tags: [], copyright: '', notes: '', ...(base || {}),
+    id: item.songId, title: item.own.title || (base ? base.title : 'Untitled song'), key: item.own.key || '', content: item.own.content,
+    transpose: 0, own: true,
+  };
+}
+
+// What a set's own version of a song starts from: the song as the set shows it now, written out in that key.
+function ownStart(store, item) {
+  const song = itemSong(store, item);
+  if (!song) return null;
+  const d = display(song, { setKey: item.key });
+  const map = chordMapper({ ...d, shift: d.transpose, shapeKey: d.key }, 'letters');
+  return { title: song.title, key: d.key || '', content: transposedChordPro(song, map) };
+}
+
 function setText(set, store, { charts = false } = {}) {
   const lines = [`${set.name}${set.date ? ' · ' + fmtDate(set.date, { weekday: 'long' }) : ''}`, ''];
   set.items.forEach((item, i) => {
-    const song = store.song(item.songId);
+    const song = itemSong(store, item);
     if (!song) { lines.push(`${i + 1}. (song removed)`); return; }
     const d = display(song, { setKey: item.key });
     lines.push(`${i + 1}. ${song.title}${d.key ? ` (${d.key}${d.capo ? `, capo ${d.capo}` : ''})` : ''}`);
@@ -4731,7 +4877,7 @@ function setText(set, store, { charts = false } = {}) {
   if (!charts) return lines.join('\n') + '\n';
   const out = [lines.join('\n')];
   for (const item of set.items) {
-    const song = store.song(item.songId);
+    const song = itemSong(store, item);
     if (song) out.push(songText(song, { setKey: item.key }));
   }
   return out.join('\n\n' + '-'.repeat(40) + '\n\n');
@@ -4847,7 +4993,7 @@ function createAutoscroll(onChange) {
     get running() { return !!raf; },
   };
 }
-return { webSearch, MISSING, INSTRUMENT_LABEL, diagramStrip, instrumentPicker, songText, songChordPro, setText, songMenuFilename, groupSets, setLabel, addToSetMenu, newSetDialog, chordsForDiagrams, createAutoscroll };
+return { webSearch, MISSING, INSTRUMENT_LABEL, diagramStrip, instrumentPicker, songText, songChordPro, itemSong, ownStart, setText, songMenuFilename, groupSets, setLabel, addToSetMenu, newSetDialog, chordsForDiagrams, createAutoscroll };
 })();
 
 // ---- js/relay.js
@@ -5408,6 +5554,34 @@ function formFromSong(song) {
   };
 }
 
+// Puts a section, a note or a chord's brackets into the chart's text box, around what is selected.
+function insertInto(ta, kind) {
+  const { selectionStart: a, selectionEnd: b, value } = ta;
+  if (kind === 'chord') {
+    ta.setRangeText('[' + (value.slice(a, b) || '') + ']', a, b, 'end');
+    if (a === b) ta.setSelectionRange(a + 1, a + 1);
+    ta.focus();
+    return;
+  }
+  const lineStart = value.lastIndexOf('\n', a - 1) + 1;
+  if (kind === 'comment') {
+    ta.setRangeText('{c: }\n', lineStart, lineStart, 'end');
+    ta.setSelectionRange(lineStart + 4, lineStart + 4);
+    ta.focus();
+    return;
+  }
+  const counts = (value.match(new RegExp(`\\{start_of_${kind}`, 'g')) || []).length;
+  const label = kind === 'verse' ? `Verse ${counts + 1}` : kind === 'chorus' ? 'Chorus' : 'Bridge';
+  const endIdx = value.indexOf('\n', Math.max(b - 1, a));
+  const lineEnd = b > a ? (endIdx < 0 ? value.length : endIdx) : lineStart;
+  const inner = b > a ? value.slice(lineStart, lineEnd) : '';
+  const head = `{start_of_${kind}: ${label}}\n`;
+  ta.setRangeText(`${head}${inner}\n{end_of_${kind}}\n`, lineStart, b > a ? Math.min(value.length, lineEnd + 1) : lineStart, 'end');
+  const caret = lineStart + head.length + inner.length;
+  ta.setSelectionRange(caret, caret);
+  ta.focus();
+}
+
 function mountEditor(el, ctx, id) {
   const { store } = ctx;
   const existing = id ? store.song(id) : null;
@@ -5527,39 +5701,7 @@ function mountEditor(el, ctx, id) {
   }
 
   function insert(kind) {
-    const ta = $content;
-    const { selectionStart: a, selectionEnd: b, value } = ta;
-    let text;
-    let caret;
-    if (kind === 'chord') {
-      text = '[' + (value.slice(a, b) || '') + ']';
-      ta.setRangeText(text, a, b, 'end');
-      if (a === b) ta.setSelectionRange(a + 1, a + 1);
-      ta.focus();
-      refresh();
-      saveDraft();
-      return;
-    }
-    if (kind === 'comment') {
-      const lineStart = value.lastIndexOf('\n', a - 1) + 1;
-      ta.setRangeText('{c: }\n', lineStart, lineStart, 'end');
-      ta.setSelectionRange(lineStart + 4, lineStart + 4);
-      ta.focus();
-      refresh();
-      saveDraft();
-      return;
-    }
-    const counts = (value.match(new RegExp(`\\{start_of_${kind}`, 'g')) || []).length;
-    const label = kind === 'verse' ? `Verse ${counts + 1}` : kind === 'chorus' ? 'Chorus' : 'Bridge';
-    const lineStart = value.lastIndexOf('\n', a - 1) + 1;
-    const endIdx = value.indexOf('\n', Math.max(b - 1, a));
-    const lineEnd = b > a ? (endIdx < 0 ? value.length : endIdx) : lineStart;
-    const inner = b > a ? value.slice(lineStart, lineEnd) : '';
-    text = `{start_of_${kind}: ${label}}\n${inner}${inner ? '\n' : '\n'}{end_of_${kind}}\n`;
-    ta.setRangeText(text, lineStart, b > a ? Math.min(value.length, lineEnd + 1) : lineStart, 'end');
-    caret = lineStart + `{start_of_${kind}: ${label}}\n`.length + inner.length;
-    ta.setSelectionRange(caret, caret);
-    ta.focus();
+    insertInto($content, kind);
     refresh();
     saveDraft();
   }
@@ -5668,7 +5810,7 @@ function mountEditor(el, ctx, id) {
     },
   };
 }
-return { mountEditor };
+return { insertInto, mountEditor };
 })();
 
 // ---- js/importtext.js
@@ -9285,7 +9427,9 @@ const { display, keyOptions } = __m["js/render.js"];
 const { searchSongs, sortTitle } = __m["js/search.js"];
 const { menu, toast, confirmDialog, copyOrShow } = __m["js/ui.js"];
 const { saveFile, canSaveFiles } = __m["js/platform.js"];
-const { groupSets, newSetDialog, setText, MISSING } = __m["js/views/shared.js"];
+const { groupSets, newSetDialog, setText, itemSong, MISSING } = __m["js/views/shared.js"];
+
+const PENCIL = '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 17l1-4L14.5 2.5a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L7 16l-4 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12.5 4.5l3 3" stroke="currentColor" stroke-width="1.6"/></svg>';
 
 function dateBlock(date) {
   const d = parseYmd(date);
@@ -9297,7 +9441,7 @@ function mountSets(el, ctx) {
   const { store } = ctx;
 
   function card(set) {
-    const titles = set.items.map(i => store.song(i.songId)).filter(Boolean).map(s => s.title);
+    const titles = set.items.map(i => itemSong(store, i)).filter(Boolean).map(s => s.title);
     const rel = relDay(set.date);
     return `<li><a class="set-card" href="#set-${esc(set.id)}">
       ${dateBlock(set.date)}
@@ -9422,8 +9566,9 @@ function mountSet(el, ctx, setId) {
       return;
     }
     $items.innerHTML = set.items.map((item, i) => {
-      const song = store.song(item.songId);
+      const song = itemSong(store, item);
       const btns = `<span class="it-btns">
+        ${song ? `<a class="ib it-own-b" href="#arrange-${esc(setId)}.${esc(item.id)}" aria-label="Change for this set only" title="Change this song for this set only">${PENCIL}</a>` : ''}
         <button type="button" class="ib" data-move="-1" aria-label="Move up"${i === 0 ? ' disabled' : ''}>↑</button>
         <button type="button" class="ib" data-move="1" aria-label="Move down"${i === set.items.length - 1 ? ' disabled' : ''}>↓</button>
         <button type="button" class="ib" data-remove aria-label="Remove from set">×</button>
@@ -9438,7 +9583,7 @@ function mountSet(el, ctx, setId) {
         <span class="it-n">${i + 1}</span>
         <a class="it-main" href="#play-${esc(setId)}" data-index="${i}">
           <span class="it-t">${esc(song.title)}</span>
-          <span class="it-a">${esc([song.artist, d.capo ? `capo ${d.capo}` : ''].filter(Boolean).join(' · '))}</span>
+          <span class="it-a">${item.own ? '<span class="it-own">Set version</span>' : ''}${esc([song.artist, d.capo ? `capo ${d.capo}` : ''].filter(Boolean).join(' · '))}</span>
         </a>
         ${keySelect(item, song)}
         ${btns}
@@ -9601,7 +9746,7 @@ function mountSet(el, ctx, setId) {
       const before = set.items.slice();
       const gone = before.find(i => i.id === itemId);
       setItems(before.filter(i => i.id !== itemId));
-      const song = gone && store.song(gone.songId);
+      const song = gone && itemSong(store, gone);
       toast(`Removed ${song ? '“' + song.title + '”' : 'song'} from the set`, { action: 'Undo', onAction: () => setItems(before) });
       return;
     }
@@ -9688,7 +9833,7 @@ const { display } = __m["js/render.js"];
 const { closePopover } = __m["js/ui.js"];
 const { keepAwake, toggleFullscreen, fullscreenSupported } = __m["js/platform.js"];
 const { songBody, chordPopover, capoHint } = __m["js/views/song.js"];
-const { createAutoscroll, MISSING } = __m["js/views/shared.js"];
+const { createAutoscroll, itemSong, MISSING } = __m["js/views/shared.js"];
 
 function mountPlay(el, ctx, setId) {
   const { store } = ctx;
@@ -9718,11 +9863,11 @@ function mountPlay(el, ctx, setId) {
     index = clamp(index, 0, n - 1);
     session.set(posKey, index);
     const item = set.items[index];
-    const song = store.song(item.songId);
+    const song = itemSong(store, item);
     const why = song ? '' : store.songMissing(item.songId) || 'gone';
     const prefs = store.prefs();
     const titleOf = i => {
-      const s = set.items[i] && store.song(set.items[i].songId);
+      const s = set.items[i] && itemSong(store, set.items[i]);
       return s ? s.title : 'Missing song';
     };
     const d = song ? display(song, { setKey: item.key }) : null;
@@ -9749,7 +9894,7 @@ function mountPlay(el, ctx, setId) {
         ${song ? `
           <header class="song-head">
             <h1 class="song-t">${esc(song.title)}</h1>
-            <p class="facts">${d.key ? `<span class="keychip">Key of ${esc(d.key)}</span>` : ''}${d.capo ? `<span>Capo ${d.capo}</span>` : ''}${song.artist ? `<span>${esc(song.artist)}</span>` : ''}${song.time ? `<span>${esc(song.time)}</span>` : ''}${song.tempo ? `<span>${esc(song.tempo)} bpm</span>` : ''}</p>
+            <p class="facts">${d.key ? `<span class="keychip">Key of ${esc(d.key)}</span>` : ''}${item.own ? '<span class="it-own">Set version</span>' : ''}${d.capo ? `<span>Capo ${d.capo}</span>` : ''}${song.artist ? `<span>${esc(song.artist)}</span>` : ''}${song.time ? `<span>${esc(song.time)}</span>` : ''}${song.tempo ? `<span>${esc(song.tempo)} bpm</span>` : ''}</p>
           </header>
           ${d.capo ? capoHint(d) : ''}
           ${songBody(song, d, prefs, ctx.view, { setNote: item.notes || '' })}`
@@ -9776,7 +9921,7 @@ function mountPlay(el, ctx, setId) {
   function changeKey(by) {
     const set = store.set(setId);
     const item = set && set.items[index];
-    const song = item && store.song(item.songId);
+    const song = item && itemSong(store, item);
     if (!song) return;
     const d = display(song, { setKey: item.key });
     if (!d.written) return;
@@ -9870,6 +10015,358 @@ function mountPlay(el, ctx, setId) {
   };
 }
 return { mountPlay };
+})();
+
+// ---- js/views/arrange.js
+__m["js/views/arrange.js"] = (() => {
+// A song as one set plays it: words and chords of its own, kept with the set. The song in the library is not
+// changed. Parts of other songs can be put into it (a medley), and its chords moved, all of them or only the
+// lines that are selected.
+const { esc, debounce } = __m["js/util.js"];
+const { parseChordPro, chordsOf, splitParts, partName, partText, shiftChords } = __m["js/chordpro.js"];
+const { KEY_CHOICES, guessKey, parseKey, transposeKey, keyDistance } = __m["js/music.js"];
+const { chartHtml, display, keyOptions } = __m["js/render.js"];
+const { searchSongs, sortTitle } = __m["js/search.js"];
+const { toast, confirmDialog, dialog } = __m["js/ui.js"];
+const { OWN_MAX } = __m["js/store.js"];
+const { itemSong, ownStart } = __m["js/views/shared.js"];
+const { insertInto } = __m["js/views/editor.js"];
+
+const FIELDS = ['title', 'key', 'content'];
+const hasChords = text => /\[[^[\]*][^[\]]*\]/.test(text);
+
+// Asks which parts of which song to take. Resolves { title, parts, key, written, where } or null.
+//   chartKey   the key of the chart they go into
+//   places     the parts of that chart, to choose where the new ones go
+function pickParts(store, { chartKey, places }) {
+  let song = null;
+  let parts = [];
+  let query = '';
+  return dialog({
+    title: 'Add parts of another song',
+    wide: true,
+    body: `<div class="ap-find">
+        <label class="sr" for="ap-q">Find the song to take parts from</label>
+        <input id="ap-q" type="search" placeholder="Find the song to take parts from" autocomplete="off">
+        <ul class="add-rows ap-songs" role="list"></ul>
+      </div>
+      <div class="ap-parts" hidden></div>`,
+    actions: [{ label: 'Add to chart', value: 'ok', kind: 'primary' }],
+    onOpen: d => {
+      const $q = d.querySelector('#ap-q');
+      const $songs = d.querySelector('.ap-songs');
+      const $find = d.querySelector('.ap-find');
+      const $parts = d.querySelector('.ap-parts');
+      const $ok = d.querySelector('.dlg-a button[value=ok]');
+      const sync = () => { $ok.disabled = !song || !d.querySelector('.ap-list input:checked'); };
+      function listSongs() {
+        let found = searchSongs(store.songs(), query);
+        if (!query.trim()) found.sort((a, b) => sortTitle(a.song.title).localeCompare(sortTitle(b.song.title)));
+        found = found.slice(0, 60);
+        $songs.innerHTML = found.length ? found.map(({ song: s }) => `<li><button type="button" class="add-row" data-ap-song="${esc(s.id)}">
+          <span class="ar-t">${esc(s.title)}</span><span class="ar-a">${esc(s.artist || '')}</span><span class="ar-k">${esc(display(s).key)}</span>
+          <span class="ar-plus">Choose</span>
+        </button></li>`).join('') : `<li class="none muted">No songs match “${esc(query)}”.</li>`;
+      }
+      function showParts() {
+        const dsp = display(song);
+        const keys = keyOptions(dsp.written).map(o => o.key);
+        const chart = parseKey(chartKey) ? parseKey(chartKey).name : '';
+        $parts.innerHTML = `<p class="ap-song"><b>${esc(song.title)}</b> <button type="button" class="link" data-ap-back>Choose another song</button></p>
+          ${parts.length ? `<ul class="ap-list" role="list">${parts.map((p, i) => `<li><label class="check"><input type="checkbox" value="${i}">
+            <span class="ap-n">${esc(partName(p))}</span>${(p.repeats || p).words && (p.label || p.repeats || p.kind !== 'none') ? `<span class="ap-w muted">${esc((p.repeats || p).words)}</span>` : ''}</label></li>`).join('')}</ul>
+          <div class="fields ap-opts">
+            ${keys.length ? `<label class="fld wide"><span>Key for these parts</span><select name="apkey">${keys.map(k => `<option value="${esc(k)}"${k === dsp.key ? ' selected' : ''}>${esc(k)}${k === dsp.key ? ' · as in your songs' : ''}${k === chart && k !== dsp.key ? ' · key of this chart' : ''}</option>`).join('')}</select></label>` : ''}
+            <label class="fld wide"><span>Put them</span><select name="apwhere"><option value="end">At the end</option>${places.map((p, i) => `<option value="${i}">Before ${esc(partName(p))}</option>`).join('')}</select></label>
+          </div>` : '<p class="muted">This song has no words or chords yet.</p>'}`;
+      }
+      function choose(id) {
+        song = id ? store.song(id) : null;
+        parts = song ? splitParts(song.content) : [];
+        $find.hidden = !!song;
+        $parts.hidden = !song;
+        if (song) showParts(); else { $parts.innerHTML = ''; $q.focus(); }
+        sync();
+      }
+      $q.addEventListener('input', debounce(() => { query = $q.value; listSongs(); }, 120));
+      $q.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+      d.querySelector('.dlg-b').addEventListener('click', e => {
+        const s = e.target.closest('[data-ap-song]');
+        if (s) { choose(s.dataset.apSong); return; }
+        if (e.target.closest('[data-ap-back]')) choose(null);
+      });
+      d.querySelector('.dlg-b').addEventListener('change', sync);
+      listSongs();
+      sync();
+      $q.focus();
+    },
+    collect: d => {
+      const picked = [...d.querySelectorAll('.ap-list input:checked')].map(i => parts[Number(i.value)]).filter(Boolean);
+      if (!song || !picked.length) return false;
+      const key = d.querySelector('[name=apkey]');
+      return { title: song.title, parts: picked, key: key ? key.value : '', written: display(song).written, where: d.querySelector('[name=apwhere]').value };
+    },
+  }).then(r => (r ? r.data : null));
+}
+
+function mountArrange(el, ctx, setId, itemId) {
+  const { store } = ctx;
+  const set = store.set(setId);
+  const item = set && set.items.find(i => i.id === itemId);
+  const song = item && itemSong(store, item);
+  if (!song) {
+    el.innerHTML = `<div class="page"><div class="empty"><h2>That song is not in this set</h2><p>It may have been removed.</p><p><a class="btn" href="${set ? '#set-' + esc(setId) : '#sets'}">${set ? 'Back to the set' : 'All sets'}</a></p></div></div>`;
+    return { destroy() {} };
+  }
+  const had = !!item.own;
+  const library = store.song(item.songId);
+  const start = ownStart(store, item);
+  let saved = JSON.stringify(start);
+  let leaving = false;
+
+  el.innerHTML = `<div class="page editor arrange">
+    <div class="ed-head">
+      <a class="back" href="#set-${esc(setId)}">‹ ${esc(set.name)}</a>
+      <h1 class="h1">Change for this set</h1>
+      <div class="ed-actions">
+        <button type="button" class="btn ghost" data-act="cancel">Cancel</button>
+        <button type="button" class="btn primary" data-act="save">Save</button>
+      </div>
+    </div>
+    <p class="own-note">What you change here is for <b>${esc(set.name)}</b> only. ${library ? `<b>${esc(library.title)}</b> in your songs stays as it is.` : 'This song is no longer in your songs; this set keeps its own copy.'}${had && library ? ' <button type="button" class="link" data-act="drop">Use the song from your songs again</button>' : ''}</p>
+    <form class="ed-grid" novalidate>
+      <div class="ed-form">
+        <div class="fields">
+          <label class="fld wide"><span>Title <small>shown in this set</small></span><input name="title" maxlength="200" autocomplete="off"></label>
+          <label class="fld"><span>Key</span><select name="key"><option value="">Not set</option>${KEY_CHOICES.map(k => `<option>${k}</option>`).join('')}</select></label>
+        </div>
+        <div class="cho">
+          <div class="cho-bar own-tools">
+            <button type="button" class="btn small" data-act="parts">Add parts of another song</button>
+            <span class="tg" role="group" aria-label="Move chords">
+              <button type="button" class="ib" data-act="chords-down" aria-label="Move chords down">−</button>
+              <span class="tg-v">Chords</span>
+              <button type="button" class="ib" data-act="chords-up" aria-label="Move chords up">+</button>
+            </span>
+            <span class="own-scope muted small" aria-live="polite"></span>
+          </div>
+          <div class="cho-bar" role="toolbar" aria-label="Insert">
+            <span class="cho-l">Chart</span>
+            <button type="button" class="btn small" data-ins="verse">Verse</button>
+            <button type="button" class="btn small" data-ins="chorus">Chorus</button>
+            <button type="button" class="btn small" data-ins="bridge">Bridge</button>
+            <button type="button" class="btn small" data-ins="comment">Note</button>
+            <button type="button" class="btn small" data-ins="chord">[ ] Chord</button>
+          </div>
+          <label class="sr" for="own-content">Words and chords for this set</label>
+          <textarea id="own-content" name="content" spellcheck="false" autocapitalize="off" rows="22"></textarea>
+          <details class="help">
+            <summary>How this works</summary>
+            <ul>
+              <li>Take out, repeat or reorder parts, and change any chord: only this set is changed.</li>
+              <li><b>Add parts of another song</b> puts the verses or choruses you tick into this chart, in the key you choose, to make one chart of two songs.</li>
+              <li><b>Chords − +</b> moves every chord down or up. Select some lines first to move only their chords.</li>
+              <li>The key chosen for this song on the set’s page still moves the whole chart.</li>
+            </ul>
+          </details>
+        </div>
+      </div>
+      <div class="ed-preview" aria-label="Preview">
+        <p class="pv-l">Preview</p>
+        <div class="pv"></div>
+      </div>
+    </form>
+  </div>`;
+
+  const form = el.querySelector('form');
+  const $content = form.elements.content;
+  const $key = form.elements.key;
+  const $preview = el.querySelector('.pv');
+  const $scope = el.querySelector('.own-scope');
+
+  const read = () => Object.fromEntries(FIELDS.map(f => [f, form.elements[f].value]));
+  function setKey(v) {
+    const k = parseKey(v);
+    const name = k ? k.name : '';
+    if (name && ![...$key.options].some(o => o.value === name)) $key.insertAdjacentHTML('beforeend', `<option value="${esc(name)}">${esc(name)}</option>`);
+    $key.value = name;
+  }
+  form.elements.title.value = start.title;
+  $content.value = start.content;
+  setKey(start.key);
+  // what the form reads back is what counts as unchanged
+  saved = JSON.stringify(read());
+
+  const chartKey = () => $key.value || guessKey(chordsOf(parseChordPro($content.value)));
+
+  function preview() {
+    const content = $content.value;
+    const chords = chordsOf(parseChordPro(content));
+    $key.options[0].textContent = chords.length ? `Auto (${guessKey(chords)})` : 'Not set';
+    const html = chartHtml({ id: '__own', content }, { mapChord: c => c, lyricsOnly: false, numbers: false, expandChorus: false });
+    $preview.innerHTML = `<h2 class="pv-t">${esc(form.elements.title.value || song.title)}</h2><div class="chart" style="--fs:16px">${html || '<p class="muted">This chart is empty.</p>'}</div>`;
+  }
+  function scope() {
+    const some = $content.selectionEnd > $content.selectionStart;
+    $scope.textContent = some ? 'of the lines selected' : 'of the whole chart';
+  }
+
+  const dirty = () => JSON.stringify(read()) !== saved;
+  const refresh = debounce(preview, 150);
+  form.addEventListener('input', refresh);
+  form.addEventListener('change', refresh);
+  form.addEventListener('submit', e => { e.preventDefault(); save(); });
+  for (const ev of ['select', 'keyup', 'pointerup', 'touchend', 'focus', 'input']) $content.addEventListener(ev, scope);
+  const onSelection = () => { if (document.activeElement === $content) scope(); };
+  document.addEventListener('selectionchange', onSelection);
+
+  function moveChords(by) {
+    const { selectionStart: a, selectionEnd: b, value } = $content;
+    if (b > a) {
+      const piece = value.slice(a, b);
+      if (!hasChords(piece)) { toast('There are no chords in the lines you selected'); return; }
+      $content.setRangeText(shiftChords(piece, by), a, b, 'select');
+      $content.focus();
+    } else {
+      if (!hasChords(value)) { toast('This chart has no chords yet'); return; }
+      const to = $key.value ? transposeKey($key.value, by) : '';
+      $content.value = shiftChords(value, by, to);
+      if (to) setKey(to);
+      toast(`All chords moved ${by > 0 ? 'up' : 'down'}${chartKey() ? ' · now in ' + chartKey() : ''}`);
+    }
+    scope();
+    preview();
+  }
+
+  async function addParts() {
+    const places = splitParts($content.value);
+    const got = await pickParts(store, { chartKey: chartKey(), places });
+    if (!got) return;
+    const semis = got.key ? keyDistance(got.written, got.key) : 0;
+    const block = got.parts.map((p, i) => shiftChords(partText(p, { note: i === 0 ? `From “${got.title}”` : '' }), semis, got.key)).join('\n\n');
+    let lines = $content.value.split('\n');
+    let spots = places;
+    // "{chorus}" means the chorus before it. With another song's chorus going in, the ones already here are
+    // written out in full first, so that each goes on meaning its own.
+    if (got.parts.some(p => (p.repeats || p).kind === 'chorus') && places.some(p => p.repeats)) {
+      for (const p of places.slice().reverse()) if (p.repeats) lines.splice(p.from, p.to - p.from, ...partText(p).split('\n'));
+      spots = splitParts(lines.join('\n'));
+      if (spots.length !== places.length) spots = [];
+    }
+    const at = got.where === 'end' || !spots[Number(got.where)] ? lines.length : spots[Number(got.where)].from;
+    const before = lines.slice(0, at).join('\n').replace(/\s+$/, '');
+    const after = lines.slice(at).join('\n').replace(/^\s*\n/, '');
+    const head = before ? before + '\n\n' : '';
+    $content.value = head + block + '\n' + (after.trim() ? '\n' + after : '');
+    // the new lines are left selected, so that Chords − + moves them alone
+    $content.focus({ preventScroll: true });
+    $content.setSelectionRange(head.length, head.length + block.length);
+    const total = $content.value.split('\n').length;
+    $content.scrollTop = Math.max(0, (head.split('\n').length - 3) / total * $content.scrollHeight);
+    scope();
+    preview();
+    toast(`Added ${got.parts.length === 1 ? partName(got.parts[0]) : got.parts.length + ' parts'} from “${got.title}”`);
+  }
+
+  // Saves the form into the set; false when it could not be.
+  function persist() {
+    const data = read();
+    const content = data.content.replace(/\s+$/, '');
+    if (content.length > OWN_MAX) {
+      toast(`This chart is too long to keep with the set (${content.length.toLocaleString()} letters; ${OWN_MAX.toLocaleString()} at most). Take some parts out.`, { ms: 6000 });
+      return false;
+    }
+    const cur = store.set(setId);
+    if (!cur || !cur.items.some(i => i.id === itemId)) { toast('This song is no longer in the set'); return false; }
+    // the chart is written in the key the set showed it in, so the set's own key for it starts afresh
+    const items = cur.items.map(i => {
+      if (i.id !== itemId) return i;
+      const { key, ...rest } = i;
+      return { ...rest, own: { title: data.title.trim() || song.title, key: data.key, content } };
+    });
+    store.patchSet(setId, { items });
+    saved = JSON.stringify(read());
+    leaving = true;
+    return true;
+  }
+
+  function save() {
+    // nothing changed and nothing kept yet: the set goes on showing the song from the library
+    if (!had && !dirty()) { leaving = true; ctx.navigate('set-' + setId); return; }
+    if (!persist()) return;
+    ctx.navigate('set-' + setId);
+    toast('Saved for this set only');
+  }
+
+  async function drop() {
+    if (!(await confirmDialog('Use the song from your songs again?', `The changes made for ${set.name} are removed, and the set shows “${library.title}” as it is in your songs.`, 'Remove changes', true))) return;
+    const cur = store.set(setId);
+    const now = cur && cur.items.find(i => i.id === itemId);
+    if (!now) return;
+    const before = cur.items;
+    // keep playing it in the key the set had it in
+    const shown = display(itemSong(store, now), { setKey: now.key }).key;
+    const lib = display(library);
+    const keep = shown && shown !== lib.key && keyOptions(lib.written).some(o => o.key === shown) ? shown : '';
+    store.patchSet(setId, { items: before.map(i => {
+      if (i.id !== itemId) return i;
+      const { own, key, ...rest } = i;
+      return keep ? { ...rest, key: keep } : rest;
+    }) });
+    leaving = true;
+    ctx.navigate('set-' + setId);
+    toast('The set shows the song from your songs again', { action: 'Undo', onAction: () => store.patchSet(setId, { items: before }) });
+  }
+
+  const onClick = async e => {
+    const ins = e.target.closest('[data-ins]');
+    if (ins) { insertInto($content, ins.dataset.ins); scope(); preview(); return; }
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'save') save();
+    else if (act === 'cancel') {
+      if (dirty() && !(await confirmDialog('Discard your changes?', 'What you changed since the last save will be lost.', 'Discard', true))) return;
+      leaving = true;
+      ctx.navigate('set-' + setId);
+    } else if (act === 'chords-up' || act === 'chords-down') moveChords(act === 'chords-up' ? 1 : -1);
+    else if (act === 'parts') addParts();
+    else if (act === 'drop') drop();
+  };
+  el.addEventListener('click', onClick);
+  const onKey = e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
+  };
+  document.addEventListener('keydown', onKey);
+  const onUnload = e => { if (!leaving && dirty()) { e.preventDefault(); e.returnValue = ''; } };
+  window.addEventListener('beforeunload', onUnload);
+
+  preview();
+  scope();
+
+  return {
+    async canLeave() {
+      if (leaving || !dirty()) return true;
+      const r = await dialog({
+        title: 'Leave without saving?',
+        body: '<p>The changes you made to this song for the set have not been saved.</p>',
+        actions: [{ label: 'Save and leave', value: 'save', kind: 'primary' }, { label: 'Leave', value: 'leave' }],
+        cancel: 'Keep editing',
+      });
+      if (!r) return false;
+      if (r.value === 'save') return persist();
+      leaving = true;
+      return true;
+    },
+    destroy() {
+      el.removeEventListener('click', onClick);
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('selectionchange', onSelection);
+      window.removeEventListener('beforeunload', onUnload);
+    },
+  };
+}
+return { mountArrange };
 })();
 
 // ---- js/theme.js
@@ -10188,7 +10685,7 @@ return { mountPrefs };
 // ---- js/main.js
 __m["js/main.js"] = (() => {
 // The app shell: routes on the URL fragment (#songs, #song-<id>, #sets, #set-<id>, #play-<id>, #new,
-// #edit-<id>, #import, #parts, #prefs), keeps the header and status line, and hands store changes to the view.
+// #edit-<id>, #arrange-<set>.<item>, #import, #parts, #prefs), keeps the header and status line, and hands store changes to the view.
 const { createStore } = __m["js/store.js"];
 const { registerServiceWorker, prepareDownloads, inArtifact } = __m["js/platform.js"];
 const { esc, session } = __m["js/util.js"];
@@ -10198,6 +10695,7 @@ const { mountEditor } = __m["js/views/editor.js"];
 const { mountImport } = __m["js/views/importer.js"];
 const { mountSets, mountSet } = __m["js/views/sets.js"];
 const { mountPlay } = __m["js/views/play.js"];
+const { mountArrange } = __m["js/views/arrange.js"];
 const { mountPrefs } = __m["js/views/prefs.js"];
 const { receiveSentSong, addWebSongOnce } = __m["js/views/webfind.js"];
 const { mountParts, mountPartsBar, partsRoute } = __m["js/views/parts.js"];
@@ -10230,17 +10728,20 @@ function parse(hash) {
   try { h = decodeURIComponent(hash); } catch { /* keep as is */ }
   const m = /^(song|edit|set|play)-([a-z0-9][a-z0-9-]*)$/.exec(h);
   if (m) return { name: m[1], id: m[2] };
+  // a song as one set plays it: the set, then the row of the set
+  const a = /^arrange-([a-z0-9][a-z0-9-]*)\.([a-z0-9][a-z0-9-]*)$/.exec(h);
+  if (a) return { name: 'arrange', id: a[1], item: a[2] };
   if (['new', 'import', 'sets', 'prefs', 'songs', 'receive', 'parts'].includes(h)) return { name: h };
   return { name: 'songs' };
 }
 
-const TAB = { receive: 'import', songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', parts: 'import', sets: 'sets', set: 'sets', play: 'sets', prefs: 'prefs' };
+const TAB = { receive: 'import', songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', parts: 'import', sets: 'sets', set: 'sets', play: 'sets', arrange: 'sets', prefs: 'prefs' };
 const TITLE = { songs: 'Songs', import: 'Import', parts: 'Part player', sets: 'Sets', prefs: 'Settings', new: 'New song' };
 
 let current = { name: null, id: null, view: null, hash: '' };
 
 // What a page is about: the set or song its address names. True for a page that names none.
-const targetOf = r => (r.name === 'set' || r.name === 'play' ? !!store.set(r.id) : r.name === 'edit' ? !!store.song(r.id) : true);
+const targetOf = r => (r.name === 'set' || r.name === 'play' || r.name === 'arrange' ? !!store.set(r.id) : r.name === 'edit' ? !!store.song(r.id) : true);
 
 function mountFor(r, el) {
   // The page is drawn before the saved library has been read (a refresh, a link). Until it has, a set or song
@@ -10258,6 +10759,7 @@ function mountFor(r, el) {
     case 'sets': return mountSets(el, ctx);
     case 'set': return mountSet(el, ctx, r.id);
     case 'play': return mountPlay(el, ctx, r.id);
+    case 'arrange': return mountArrange(el, ctx, r.id, r.item);
     case 'prefs': return mountPrefs(el, ctx);
     case 'receive': return mountReceive(el);
     case 'parts': return mountParts(el, ctx);
@@ -10313,7 +10815,7 @@ function route(r, force = false) {
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   const song = (r.name === 'song' || r.name === 'edit') && store.song(r.id);
-  const set = (r.name === 'set' || r.name === 'play') && store.set(r.id);
+  const set = (r.name === 'set' || r.name === 'play' || r.name === 'arrange') && store.set(r.id);
   document.title = (song ? song.title + ' · ' : set ? set.name + ' · ' : TITLE[r.name] && r.name !== 'songs' ? TITLE[r.name] + ' · ' : '') + 'Chordfolio';
 }
 
@@ -10370,7 +10872,7 @@ store.subscribe(what => {
   if (what === 'songs' || what === 'sets') {
     const r = parse(location.hash.slice(1));
     const song = (r.name === 'song' || r.name === 'edit') && store.song(r.id);
-    const set = (r.name === 'set' || r.name === 'play') && store.set(r.id);
+    const set = (r.name === 'set' || r.name === 'play' || r.name === 'arrange') && store.set(r.id);
     if (song || set) document.title = (song ? song.title : set.name) + ' · Chordfolio';
   }
 });

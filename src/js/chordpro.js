@@ -1,5 +1,5 @@
 // ChordPro: parse, build, convert from "chords over lyrics" text, and export as plain text.
-import { parseChord, isChordLine, isChordToken, isNoChord } from './music.js';
+import { parseChord, isChordLine, isChordToken, isNoChord, guessKey, keySpelling, transposeKey, transposeChord } from './music.js';
 
 const ALIASES = {
   t: 'title', st: 'subtitle', c: 'comment', ci: 'comment_italic', cb: 'comment_box',
@@ -149,6 +149,102 @@ export function chordsOf(parsed) {
     }
   }
   return out;
+}
+
+// The parts of a chart as it is written, so that some of them can be picked out and put into another chart.
+// Each part: { label, kind, from, to, lines, words, repeats }. from and to are line numbers in the text (to is
+// the line after the part). A named section is one part; words with no section name are split at blank lines.
+// lines are the part's own lines, without the line that names it. repeats is set on a part that is only a
+// "{chorus}" cue: the chorus part it stands for.
+export function splitParts(text) {
+  const src = normalizeText(text).split('\n').map(l => l.replace(/\s+$/, ''));
+  const parts = [];
+  let cur = null;
+  let lastChorus = null;
+  const open = (how, kind, label, at) => { cur = { how, kind, label: label || '', from: at, to: at, lines: [] }; };
+  const close = () => {
+    if (!cur) return;
+    const p = cur;
+    cur = null;
+    while (p.lines.length && !p.lines[0].trim()) p.lines.shift();
+    while (p.lines.length && !p.lines[p.lines.length - 1].trim()) p.lines.pop();
+    if (!p.lines.length && !p.label) return;
+    const cues = p.lines.filter(l => { const d = parseDirective(l); return d && d.name === 'chorus'; });
+    if (cues.length && cues.length === p.lines.filter(l => l.trim()).length) {
+      if (!lastChorus) return;
+      p.repeats = lastChorus;
+    }
+    const first = p.lines.find(l => !parseDirective(l) && l.replace(/\[[^\]]*\]/g, '').trim());
+    p.words = first ? first.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim() : '';
+    if (p.kind === 'chorus' && !p.repeats) lastChorus = p;
+    delete p.how;
+    parts.push(p);
+  };
+  const add = (line, i) => { cur.lines.push(line); if (line.trim()) cur.to = i + 1; };
+
+  src.forEach((line, i) => {
+    const d = parseDirective(line);
+    if (cur && cur.how === 'wrapped' && (cur.kind === 'tab' || cur.kind === 'grid')) {
+      if (d && d.name.startsWith('end_of_')) { cur.to = i + 1; close(); } else add(line, i);
+      return;
+    }
+    if (/^#/.test(line)) return;
+    if (d) {
+      const isMeta = META_DIRECTIVES.includes(d.name) || d.name === 'meta';
+      if (isMeta) return;
+      if (d.name.startsWith('start_of_')) { close(); open('wrapped', d.name.slice(9), d.value, i); cur.to = i + 1; return; }
+      if (d.name.startsWith('end_of_')) { if (cur) { cur.to = i + 1; close(); } return; }
+      if (!cur) open('loose', 'none', '', i);
+      add(line, i);
+      return;
+    }
+    const header = !(cur && cur.how === 'wrapped') && matchSectionHeader(line);
+    if (header) { close(); open('named', sectionKind(header), header, i); cur.to = i + 1; return; }
+    if (!line.trim()) {
+      if (cur && cur.how === 'loose') close();
+      else if (cur) cur.lines.push('');
+      return;
+    }
+    if (!cur) open('loose', 'none', '', i);
+    add(line, i);
+  });
+  close();
+  return parts;
+}
+
+const PART_NAME = { chorus: 'Chorus', bridge: 'Bridge', tab: 'Tab', grid: 'Grid' };
+
+// What to call a part in a list: its name, or its first words.
+export function partName(part) {
+  if (part.repeats) return (part.repeats.label || 'Chorus') + ' (again)';
+  if (part.label) return part.label;
+  if (PART_NAME[part.kind]) return PART_NAME[part.kind];
+  if (part.words) return '“' + (part.words.length > 44 ? part.words.slice(0, 42).replace(/\s+\S*$/, '') + '…' : part.words) + '”';
+  const note = part.lines.map(parseDirective).find(d => d && d.value);
+  return note ? 'Note: ' + note.value : 'Chords only';
+}
+
+// A part written out so that it stands on its own wherever it is put: wrapped as a section, and with a
+// "{chorus}" cue replaced by the chorus it meant. note becomes the part's first line.
+export function partText(part, { note = '' } = {}) {
+  const p = part.repeats || part;
+  const kind = p.kind === 'none' ? 'verse' : p.kind;
+  const tabs = kind === 'tab' || kind === 'grid';
+  const lines = p.lines.map(l => {
+    const d = !tabs && parseDirective(l);
+    return d && d.name === 'chorus' ? '{c: Chorus}' : l;
+  });
+  return [`{start_of_${kind}${p.label ? ': ' + p.label : ''}}`, ...(note && !tabs ? [`{c: ${note}}`] : []), ...lines, `{end_of_${kind}}`].join('\n');
+}
+
+// Chart text with every chord moved up or down by a number of semitones. toKey is the key the result is in,
+// for naming sharps and flats; without it the key is taken from the first chord. [*notes] are left as they are.
+export function shiftChords(text, semis, toKey) {
+  if (!semis || semis % 12 === 0) return text;
+  const found = [];
+  String(text).replace(/\[([^[\]]+)\]/g, (m, c) => { if (!c.startsWith('*')) found.push(c.trim()); return m; });
+  const spelling = keySpelling(toKey || transposeKey(guessKey(found), semis) || 'C');
+  return String(text).replace(/\[([^[\]]+)\]/g, (m, c) => (c.startsWith('*') ? m : '[' + transposeChord(c.trim(), semis, spelling) + ']'));
 }
 
 // Pull metadata directives out of a ChordPro text: { meta, body }

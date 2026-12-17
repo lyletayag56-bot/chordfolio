@@ -5,7 +5,7 @@ import { display } from '../render.js';
 import { closePopover } from '../ui.js';
 import { keepAwake, toggleFullscreen, fullscreenSupported } from '../platform.js';
 import { songBody, chordPopover, capoHint } from './song.js';
-import { createAutoscroll, MISSING } from './shared.js';
+import { createAutoscroll, itemSong, MISSING } from './shared.js';
 
 export function mountPlay(el, ctx, setId) {
   const { store } = ctx;
@@ -35,11 +35,11 @@ export function mountPlay(el, ctx, setId) {
     index = clamp(index, 0, n - 1);
     session.set(posKey, index);
     const item = set.items[index];
-    const song = store.song(item.songId);
+    const song = itemSong(store, item);
     const why = song ? '' : store.songMissing(item.songId) || 'gone';
     const prefs = store.prefs();
     const titleOf = i => {
-      const s = set.items[i] && store.song(set.items[i].songId);
+      const s = set.items[i] && itemSong(store, set.items[i]);
       return s ? s.title : 'Missing song';
     };
     const d = song ? display(song, { setKey: item.key }) : null;
@@ -66,7 +66,7 @@ export function mountPlay(el, ctx, setId) {
         ${song ? `
           <header class="song-head">
             <h1 class="song-t">${esc(song.title)}</h1>
-            <p class="facts">${d.key ? `<span class="keychip">Key of ${esc(d.key)}</span>` : ''}${d.capo ? `<span>Capo ${d.capo}</span>` : ''}${song.artist ? `<span>${esc(song.artist)}</span>` : ''}${song.time ? `<span>${esc(song.time)}</span>` : ''}${song.tempo ? `<span>${esc(song.tempo)} bpm</span>` : ''}</p>
+            <p class="facts">${d.key ? `<span class="keychip">Key of ${esc(d.key)}</span>` : ''}${item.own ? '<span class="it-own">Set version</span>' : ''}${d.capo ? `<span>Capo ${d.capo}</span>` : ''}${song.artist ? `<span>${esc(song.artist)}</span>` : ''}${song.time ? `<span>${esc(song.time)}</span>` : ''}${song.tempo ? `<span>${esc(song.tempo)} bpm</span>` : ''}</p>
           </header>
           ${d.capo ? capoHint(d) : ''}
           ${songBody(song, d, prefs, ctx.view, { setNote: item.notes || '' })}`
@@ -93,7 +93,7 @@ export function mountPlay(el, ctx, setId) {
   function changeKey(by) {
     const set = store.set(setId);
     const item = set && set.items[index];
-    const song = item && store.song(item.songId);
+    const song = item && itemSong(store, item);
     if (!song) return;
     const d = display(song, { setKey: item.key });
     if (!d.written) return;

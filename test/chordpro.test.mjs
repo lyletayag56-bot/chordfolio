@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  splitParts, partName, partText, shiftChords,
   parseChordPro, parseLyricLine, chordsOverLyricsToChordPro, detectFormat, extractMeta, buildChordPro,
   toPlainText, sniffHeader, matchSectionHeader, chordsOf, lyricsText,
 } from '../src/js/chordpro.js';
@@ -128,4 +129,31 @@ test('sniffHeader takes a title block but never a first lyric line', () => {
 
 test('lyricsText drops chords, directives and headers', () => {
   assert.equal(lyricsText('{title: X}\nVerse 1:\nA[G]mazing grace\nG  C\nhow sweet'), 'Amazing grace\nhow sweet');
+});
+
+test('a chart is split into its parts, as written', () => {
+  const text = ['{title: Two Songs}', '{key: G}', 'Intro', '[G] [C] [G]', '', 'Verse 1', 'A[G]mazing [G7]grace', 'That saved', '',
+    '{start_of_chorus}', '[C]Sing it [G]out', '{end_of_chorus}', '', 'loose line [Em]one', 'loose two', '', 'another [D]one', '',
+    '{chorus}', '', '{c: End slowly}'].join('\n');
+  const parts = splitParts(text);
+  assert.deepEqual(parts.map(partName), ['Intro', 'Verse 1', 'Chorus', '“loose line one”', '“another one”', 'Chorus (again)', 'Note: End slowly']);
+  assert.deepEqual(parts.map(p => [p.from, p.to]), [[2, 4], [5, 8], [9, 12], [13, 15], [16, 17], [18, 19], [20, 21]], 'each knows its lines');
+  assert.equal(parts[5].repeats, parts[2], 'a {chorus} cue knows the chorus it means');
+  assert.equal(partText(parts[1], { note: 'From “Two Songs”' }),
+    '{start_of_verse: Verse 1}\n{c: From “Two Songs”}\nA[G]mazing [G7]grace\nThat saved\n{end_of_verse}');
+  assert.equal(partText(parts[5]), '{start_of_chorus}\n[C]Sing it [G]out\n{end_of_chorus}', 'a cue is written out as its chorus');
+  assert.equal(partText(parts[3]), '{start_of_verse}\nloose line [Em]one\nloose two\n{end_of_verse}', 'unnamed lines stand as a section of their own');
+  // what is taken out can be put into another chart and read back as the same parts
+  const again = splitParts(parts.map(p => partText(p)).join('\n\n'));
+  assert.deepEqual(again.map(p => p.lines), parts.map(p => (p.repeats || p).lines));
+  assert.deepEqual(splitParts(''), []);
+  assert.deepEqual(splitParts('{chorus}'), [], 'a cue with no chorus before it is nothing');
+});
+
+test('chords in a piece of chart move without the words', () => {
+  assert.equal(shiftChords('A[G]mazing [C/E]grace [*N.C.] [F#m7] (x2)', 2), 'A[A]mazing [D/F#]grace [*N.C.] [G#m7] (x2)');
+  assert.equal(shiftChords('[G]one [B7]two', 1, 'Ab'), '[Ab]one [C7]two', 'named for the key they land in');
+  assert.equal(shiftChords('[G] [Em]', -2), '[F] [Dm]');
+  assert.equal(shiftChords('[G] [Em]', 12), '[G] [Em]');
+  assert.equal(shiftChords('no chords [here?]', 3), 'no chords [here?]');
 });

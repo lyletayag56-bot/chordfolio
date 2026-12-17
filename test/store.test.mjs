@@ -159,3 +159,34 @@ test('rows a fault left in sets (a web result\'s place in its list, kept as a so
   await wait(40);
   assert.deepEqual(db.data.get(P + 'sets/' + id).items.map(i => i.songId), ['pd-clementine', 'no-such-song-zz99'], 'and they are gone from the saved set once it changes');
 });
+
+test('a set keeps its own version of a song, and the library song stays as it is', async () => {
+  const { itemSong, ownStart } = await import('../src/js/views/shared.js');
+  window.claude = undefined;
+  const store = createStore({ today: new Date(2026, 11, 8) });
+  const before = store.song('pd-amazing-grace').content;
+  const id = store.saveSet({ name: 'Medley night', date: '', notes: '', items: [{ id: 'i1', songId: 'pd-amazing-grace', key: 'A' }, { id: 'i2', songId: 'pd-clementine' }] });
+  const item = store.set(id).items[0];
+  assert.equal(itemSong(store, item), store.song('pd-amazing-grace'), 'without a version, the row shows the library song');
+  const start = ownStart(store, item);
+  assert.equal(start.key, 'A', 'a version starts in the key the set shows');
+  assert.match(start.content, /A\[A\]mazing \[A7\]grace/);
+  store.patchSet(id, { items: store.set(id).items.map(i => (i.id === 'i1' ? { id: i.id, songId: i.songId, own: { title: 'Grace medley', key: 'A', content: start.content + '\n\n{c: From “Clementine”}\n[D]Oh my darling', extra: 'x' } } : i)) });
+  const kept = store.set(id).items[0];
+  assert.deepEqual(Object.keys(kept.own).sort(), ['content', 'key', 'title'], 'only what a version is made of is kept');
+  const shown = itemSong(store, kept);
+  assert.equal(shown.title, 'Grace medley');
+  assert.equal(shown.key, 'A');
+  assert.match(shown.content, /Oh my darling/);
+  assert.equal(shown.artist, store.song('pd-amazing-grace').artist, 'the rest comes from the library song');
+  assert.equal(store.song('pd-amazing-grace').content, before, 'the library song is not changed');
+  assert.equal(store.song('pd-amazing-grace').title, 'Amazing Grace');
+  const copy = store.set(store.duplicateSet(id));
+  assert.equal(copy.items[0].own.title, 'Grace medley', 'a copy of the set has the version too');
+  // a version stands when its library song has gone
+  store.patchSet(id, { items: [{ id: 'i9', songId: 'no-such-song-zz99', own: { title: 'Kept here', key: '', content: '[G]Still [C]here' } }] });
+  const orphan = itemSong(store, store.set(id).items[0]);
+  assert.equal(orphan.title, 'Kept here');
+  assert.equal(orphan.content, '[G]Still [C]here');
+  assert.equal(itemSong(store, { id: 'x', songId: 'no-such-song-zz99' }), null);
+});

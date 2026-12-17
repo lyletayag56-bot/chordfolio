@@ -4,7 +4,9 @@ import { display, keyOptions } from '../render.js';
 import { searchSongs, sortTitle } from '../search.js';
 import { menu, toast, confirmDialog, copyOrShow } from '../ui.js';
 import { saveFile, canSaveFiles } from '../platform.js';
-import { groupSets, newSetDialog, setText, MISSING } from './shared.js';
+import { groupSets, newSetDialog, setText, itemSong, MISSING } from './shared.js';
+
+const PENCIL = '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 17l1-4L14.5 2.5a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L7 16l-4 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12.5 4.5l3 3" stroke="currentColor" stroke-width="1.6"/></svg>';
 
 function dateBlock(date) {
   const d = parseYmd(date);
@@ -16,7 +18,7 @@ export function mountSets(el, ctx) {
   const { store } = ctx;
 
   function card(set) {
-    const titles = set.items.map(i => store.song(i.songId)).filter(Boolean).map(s => s.title);
+    const titles = set.items.map(i => itemSong(store, i)).filter(Boolean).map(s => s.title);
     const rel = relDay(set.date);
     return `<li><a class="set-card" href="#set-${esc(set.id)}">
       ${dateBlock(set.date)}
@@ -141,8 +143,9 @@ export function mountSet(el, ctx, setId) {
       return;
     }
     $items.innerHTML = set.items.map((item, i) => {
-      const song = store.song(item.songId);
+      const song = itemSong(store, item);
       const btns = `<span class="it-btns">
+        ${song ? `<a class="ib it-own-b" href="#arrange-${esc(setId)}.${esc(item.id)}" aria-label="Change for this set only" title="Change this song for this set only">${PENCIL}</a>` : ''}
         <button type="button" class="ib" data-move="-1" aria-label="Move up"${i === 0 ? ' disabled' : ''}>↑</button>
         <button type="button" class="ib" data-move="1" aria-label="Move down"${i === set.items.length - 1 ? ' disabled' : ''}>↓</button>
         <button type="button" class="ib" data-remove aria-label="Remove from set">×</button>
@@ -157,7 +160,7 @@ export function mountSet(el, ctx, setId) {
         <span class="it-n">${i + 1}</span>
         <a class="it-main" href="#play-${esc(setId)}" data-index="${i}">
           <span class="it-t">${esc(song.title)}</span>
-          <span class="it-a">${esc([song.artist, d.capo ? `capo ${d.capo}` : ''].filter(Boolean).join(' · '))}</span>
+          <span class="it-a">${item.own ? '<span class="it-own">Set version</span>' : ''}${esc([song.artist, d.capo ? `capo ${d.capo}` : ''].filter(Boolean).join(' · '))}</span>
         </a>
         ${keySelect(item, song)}
         ${btns}
@@ -320,7 +323,7 @@ export function mountSet(el, ctx, setId) {
       const before = set.items.slice();
       const gone = before.find(i => i.id === itemId);
       setItems(before.filter(i => i.id !== itemId));
-      const song = gone && store.song(gone.songId);
+      const song = gone && itemSong(store, gone);
       toast(`Removed ${song ? '“' + song.title + '”' : 'song'} from the set`, { action: 'Undo', onAction: () => setItems(before) });
       return;
     }

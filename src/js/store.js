@@ -35,7 +35,7 @@ const ERRORS = {
   revoked: 'The connection to your saved library was lost. Changes made now will not be saved.',
   resource_exhausted: 'Saving is busy. Your last change may not have been saved; try it again in a moment.',
   local: 'This browser would not save your changes (storage is full or blocked).',
-  too_large: 'One song is too long to share. It is kept on this device only; shorten it to share it.',
+  too_large: 'One song or set is too long to share. It is kept on this device only; shorten it to share it.',
 };
 
 function sanitizeSong(raw) {
@@ -51,6 +51,10 @@ function sanitizeSong(raw) {
   }
   return out;
 }
+
+// The longest chart a set keeps as its own version of a song. A set is shared as one piece, so this is kept
+// well under what the shared stores take (see MAX_SEALED in vault.js).
+export const OWN_MAX = 20000;
 
 // A fault once made a set take a press on a web result's Add button as a song of its own, and keep the
 // result's place in the list ("0", "1", …) as that song. No song has ever had such a name: they are left out.
@@ -71,6 +75,10 @@ function sanitizeSet(raw) {
       const item = { id, songId: String(i.songId) };
       if (i.key) item.key = String(i.key);
       if (i.notes) item.notes = String(i.notes);
+      // the song as changed for this set only (see views/arrange.js): its own words and chords, title and key
+      if (i.own && typeof i.own === 'object' && typeof i.own.content === 'string') {
+        item.own = { title: String(i.own.title || '').slice(0, 200), key: String(i.own.key || '').slice(0, 8), content: i.own.content.slice(0, OWN_MAX) };
+      }
       return item;
     }),
   };

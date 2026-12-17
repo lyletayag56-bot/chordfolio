@@ -293,6 +293,23 @@ body[data-route=play] .toast { bottom: 96px; }
 .cho-l { font-weight: 700; font-size: 14px; margin-right: 6px; }
 #ed-content, #paste-text { font: 15px/1.5 var(--f-mono); min-height: 360px; }
 .convert { margin: 0; padding: 10px 12px; background: var(--sel); border-radius: 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+/* A song as one set plays it (arrange.js) */
+.own-note { margin: -4px 0 16px; padding: 10px 14px; background: var(--sel); border-radius: 12px; }
+.own-note .link { margin-left: 6px; }
+.own-tools { gap: 8px 10px; }
+.own-tools .tg { min-height: 40px; }
+.own-tools .tg .ib { height: 36px; }
+.own-tools .tg-v { font-size: 14px; padding: 0 2px; }
+.ap-find input { width: 100%; }
+.ap-songs { max-height: min(46vh, 380px); }
+.ap-song { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; font-size: 18px; }
+.ap-list { list-style: none; margin: 0; padding: 0; max-height: min(40vh, 340px); overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; }
+.ap-list li + li { border-top: 1px solid var(--line); }
+.ap-list .check { padding: 4px 12px; flex-wrap: wrap; gap: 0 10px; }
+.ap-n { font-weight: 700; }
+.ap-w { flex: 1 1 100%; padding-left: 30px; margin-top: -6px; padding-bottom: 6px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-opts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ap-opts .wide { grid-column: span 1; }
 .help { font-size: 14px; color: var(--muted); }
 .help summary { cursor: pointer; font-weight: 700; color: var(--ink); min-height: 32px; display: flex; align-items: center; }
 .help ul { margin: 6px 0 0; padding-left: 20px; }
@@ -392,6 +409,9 @@ body[data-route=play] .toast { bottom: 96px; }
 .it-a { font-size: 14px; color: var(--muted); }
 .it-key select { width: auto; min-height: 40px; padding: 4px 8px; font-weight: 700; font-size: 15px; }
 .it-btns { display: flex; gap: 2px; }
+.it-btns a.ib { display: inline-flex; align-items: center; justify-content: center; color: inherit; text-decoration: none; }
+.it-own { display: inline-block; font-size: 12px; font-weight: 700; color: var(--chord); border: 1px solid currentColor; border-radius: 999px; padding: 0 8px; line-height: 1.6; margin-right: 8px; white-space: nowrap; }
+.facts .it-own { margin-right: 0; }
 .items .none { padding: 18px 4px; }
 .adder { border: 1px solid var(--line-2); border-radius: 14px; padding: 12px; margin-bottom: 18px; background: var(--pane); }
 .adder-head { display: flex; gap: 8px; }

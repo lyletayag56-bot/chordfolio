@@ -1,5 +1,5 @@
 // The app shell: routes on the URL fragment (#songs, #song-<id>, #sets, #set-<id>, #play-<id>, #new,
-// #edit-<id>, #import, #parts, #prefs), keeps the header and status line, and hands store changes to the view.
+// #edit-<id>, #arrange-<set>.<item>, #import, #parts, #prefs), keeps the header and status line, and hands store changes to the view.
 import { createStore } from './store.js';
 import { registerServiceWorker, prepareDownloads, inArtifact } from './platform.js';
 import { esc, session } from './util.js';
@@ -9,6 +9,7 @@ import { mountEditor } from './views/editor.js';
 import { mountImport } from './views/importer.js';
 import { mountSets, mountSet } from './views/sets.js';
 import { mountPlay } from './views/play.js';
+import { mountArrange } from './views/arrange.js';
 import { mountPrefs } from './views/prefs.js';
 import { receiveSentSong, addWebSongOnce } from './views/webfind.js';
 import { mountParts, mountPartsBar, partsRoute } from './views/parts.js';
@@ -41,17 +42,20 @@ function parse(hash) {
   try { h = decodeURIComponent(hash); } catch { /* keep as is */ }
   const m = /^(song|edit|set|play)-([a-z0-9][a-z0-9-]*)$/.exec(h);
   if (m) return { name: m[1], id: m[2] };
+  // a song as one set plays it: the set, then the row of the set
+  const a = /^arrange-([a-z0-9][a-z0-9-]*)\.([a-z0-9][a-z0-9-]*)$/.exec(h);
+  if (a) return { name: 'arrange', id: a[1], item: a[2] };
   if (['new', 'import', 'sets', 'prefs', 'songs', 'receive', 'parts'].includes(h)) return { name: h };
   return { name: 'songs' };
 }
 
-const TAB = { receive: 'import', songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', parts: 'import', sets: 'sets', set: 'sets', play: 'sets', prefs: 'prefs' };
+const TAB = { receive: 'import', songs: 'songs', song: 'songs', edit: 'songs', new: 'songs', import: 'import', parts: 'import', sets: 'sets', set: 'sets', play: 'sets', arrange: 'sets', prefs: 'prefs' };
 const TITLE = { songs: 'Songs', import: 'Import', parts: 'Part player', sets: 'Sets', prefs: 'Settings', new: 'New song' };
 
 let current = { name: null, id: null, view: null, hash: '' };
 
 // What a page is about: the set or song its address names. True for a page that names none.
-const targetOf = r => (r.name === 'set' || r.name === 'play' ? !!store.set(r.id) : r.name === 'edit' ? !!store.song(r.id) : true);
+const targetOf = r => (r.name === 'set' || r.name === 'play' || r.name === 'arrange' ? !!store.set(r.id) : r.name === 'edit' ? !!store.song(r.id) : true);
 
 function mountFor(r, el) {
   // The page is drawn before the saved library has been read (a refresh, a link). Until it has, a set or song
@@ -69,6 +73,7 @@ function mountFor(r, el) {
     case 'sets': return mountSets(el, ctx);
     case 'set': return mountSet(el, ctx, r.id);
     case 'play': return mountPlay(el, ctx, r.id);
+    case 'arrange': return mountArrange(el, ctx, r.id, r.item);
     case 'prefs': return mountPrefs(el, ctx);
     case 'receive': return mountReceive(el);
     case 'parts': return mountParts(el, ctx);
@@ -124,7 +129,7 @@ function route(r, force = false) {
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   const song = (r.name === 'song' || r.name === 'edit') && store.song(r.id);
-  const set = (r.name === 'set' || r.name === 'play') && store.set(r.id);
+  const set = (r.name === 'set' || r.name === 'play' || r.name === 'arrange') && store.set(r.id);
   document.title = (song ? song.title + ' · ' : set ? set.name + ' · ' : TITLE[r.name] && r.name !== 'songs' ? TITLE[r.name] + ' · ' : '') + 'Chordfolio';
 }
 
@@ -181,7 +186,7 @@ store.subscribe(what => {
   if (what === 'songs' || what === 'sets') {
     const r = parse(location.hash.slice(1));
     const song = (r.name === 'song' || r.name === 'edit') && store.song(r.id);
-    const set = (r.name === 'set' || r.name === 'play') && store.set(r.id);
+    const set = (r.name === 'set' || r.name === 'play' || r.name === 'arrange') && store.set(r.id);
     if (song || set) document.title = (song ? song.title : set.name) + ' · Chordfolio';
   }
 });

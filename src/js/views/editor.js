@@ -17,6 +17,34 @@ function formFromSong(song) {
   };
 }
 
+// Puts a section, a note or a chord's brackets into the chart's text box, around what is selected.
+export function insertInto(ta, kind) {
+  const { selectionStart: a, selectionEnd: b, value } = ta;
+  if (kind === 'chord') {
+    ta.setRangeText('[' + (value.slice(a, b) || '') + ']', a, b, 'end');
+    if (a === b) ta.setSelectionRange(a + 1, a + 1);
+    ta.focus();
+    return;
+  }
+  const lineStart = value.lastIndexOf('\n', a - 1) + 1;
+  if (kind === 'comment') {
+    ta.setRangeText('{c: }\n', lineStart, lineStart, 'end');
+    ta.setSelectionRange(lineStart + 4, lineStart + 4);
+    ta.focus();
+    return;
+  }
+  const counts = (value.match(new RegExp(`\\{start_of_${kind}`, 'g')) || []).length;
+  const label = kind === 'verse' ? `Verse ${counts + 1}` : kind === 'chorus' ? 'Chorus' : 'Bridge';
+  const endIdx = value.indexOf('\n', Math.max(b - 1, a));
+  const lineEnd = b > a ? (endIdx < 0 ? value.length : endIdx) : lineStart;
+  const inner = b > a ? value.slice(lineStart, lineEnd) : '';
+  const head = `{start_of_${kind}: ${label}}\n`;
+  ta.setRangeText(`${head}${inner}\n{end_of_${kind}}\n`, lineStart, b > a ? Math.min(value.length, lineEnd + 1) : lineStart, 'end');
+  const caret = lineStart + head.length + inner.length;
+  ta.setSelectionRange(caret, caret);
+  ta.focus();
+}
+
 export function mountEditor(el, ctx, id) {
   const { store } = ctx;
   const existing = id ? store.song(id) : null;
@@ -136,39 +164,7 @@ export function mountEditor(el, ctx, id) {
   }
 
   function insert(kind) {
-    const ta = $content;
-    const { selectionStart: a, selectionEnd: b, value } = ta;
-    let text;
-    let caret;
-    if (kind === 'chord') {
-      text = '[' + (value.slice(a, b) || '') + ']';
-      ta.setRangeText(text, a, b, 'end');
-      if (a === b) ta.setSelectionRange(a + 1, a + 1);
-      ta.focus();
-      refresh();
-      saveDraft();
-      return;
-    }
-    if (kind === 'comment') {
-      const lineStart = value.lastIndexOf('\n', a - 1) + 1;
-      ta.setRangeText('{c: }\n', lineStart, lineStart, 'end');
-      ta.setSelectionRange(lineStart + 4, lineStart + 4);
-      ta.focus();
-      refresh();
-      saveDraft();
-      return;
-    }
-    const counts = (value.match(new RegExp(`\\{start_of_${kind}`, 'g')) || []).length;
-    const label = kind === 'verse' ? `Verse ${counts + 1}` : kind === 'chorus' ? 'Chorus' : 'Bridge';
-    const lineStart = value.lastIndexOf('\n', a - 1) + 1;
-    const endIdx = value.indexOf('\n', Math.max(b - 1, a));
-    const lineEnd = b > a ? (endIdx < 0 ? value.length : endIdx) : lineStart;
-    const inner = b > a ? value.slice(lineStart, lineEnd) : '';
-    text = `{start_of_${kind}: ${label}}\n${inner}${inner ? '\n' : '\n'}{end_of_${kind}}\n`;
-    ta.setRangeText(text, lineStart, b > a ? Math.min(value.length, lineEnd + 1) : lineStart, 'end');
-    caret = lineStart + `{start_of_${kind}: ${label}}\n`.length + inner.length;
-    ta.setSelectionRange(caret, caret);
-    ta.focus();
+    insertInto($content, kind);
     refresh();
     saveDraft();
   }

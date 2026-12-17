@@ -46,10 +46,32 @@ export function songChordPro(song, opts = {}) {
   return buildChordPro({ ...song, key: d.key || song.key, capo: d.capo, content: transposedChordPro(song, map) });
 }
 
+// The song a row of a set shows: the library song, or the set's own version of it (see arrange.js). A set's
+// own version has its words and chords, title and key; the rest comes from the library song, and it still
+// shows when that song has gone.
+export function itemSong(store, item) {
+  const base = store.song(item.songId);
+  if (!item.own) return base;
+  return {
+    artist: '', time: '', tempo: null, capo: 0, tags: [], copyright: '', notes: '', ...(base || {}),
+    id: item.songId, title: item.own.title || (base ? base.title : 'Untitled song'), key: item.own.key || '', content: item.own.content,
+    transpose: 0, own: true,
+  };
+}
+
+// What a set's own version of a song starts from: the song as the set shows it now, written out in that key.
+export function ownStart(store, item) {
+  const song = itemSong(store, item);
+  if (!song) return null;
+  const d = display(song, { setKey: item.key });
+  const map = chordMapper({ ...d, shift: d.transpose, shapeKey: d.key }, 'letters');
+  return { title: song.title, key: d.key || '', content: transposedChordPro(song, map) };
+}
+
 export function setText(set, store, { charts = false } = {}) {
   const lines = [`${set.name}${set.date ? ' · ' + fmtDate(set.date, { weekday: 'long' }) : ''}`, ''];
   set.items.forEach((item, i) => {
-    const song = store.song(item.songId);
+    const song = itemSong(store, item);
     if (!song) { lines.push(`${i + 1}. (song removed)`); return; }
     const d = display(song, { setKey: item.key });
     lines.push(`${i + 1}. ${song.title}${d.key ? ` (${d.key}${d.capo ? `, capo ${d.capo}` : ''})` : ''}`);
@@ -58,7 +80,7 @@ export function setText(set, store, { charts = false } = {}) {
   if (!charts) return lines.join('\n') + '\n';
   const out = [lines.join('\n')];
   for (const item of set.items) {
-    const song = store.song(item.songId);
+    const song = itemSong(store, item);
     if (song) out.push(songText(song, { setKey: item.key }));
   }
   return out.join('\n\n' + '-'.repeat(40) + '\n\n');
