@@ -526,6 +526,7 @@ body.with-parts-bar .page, body.with-parts-bar .list-pane { padding-bottom: 88px
   .ed-actions { width: 100%; }
   .ed-actions .btn { flex: 1; }
   .it-btns [data-move] { display: none; }
+  .ap-opts { grid-template-columns: minmax(0, 1fr); }
   .pn span { font-size: 15px; }
 }
 @media (max-width: 600px) {
