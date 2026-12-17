@@ -1,8 +1,8 @@
 // Turning a song into what is shown: the key it is played in, the chord names (letters or numbers),
 // and the chart itself as HTML.
-import { parseChordPro, chordsOf } from './chordpro.js';
+import { parseChordPro, chordsOf, fromNote, fromNoteText } from './chordpro.js';
 import {
-  parseKey, transposeKey, transposeChord, keySpelling, chordToNashville, splitChordForDisplay, guessKey, keyDistance, mod12,
+  parseKey, transposeKey, transposeChord, keySpelling, chordToNashville, splitChordForDisplay, guessKey, blockKey, keyDistance, mod12,
   parseChord, isNoChord,
 } from './music.js';
 import { esc } from './util.js';
@@ -119,12 +119,53 @@ function lyricLine(line, opts) {
   return `<div class="ln wc${bars ? ' bars' : ''}">${out}</div>`;
 }
 
+// A note in the chart. The note that heads parts taken from another song ("From …") shows their key as it
+// sounds now, and where opts.partKeys is on, buttons that move those parts alone.
+function commentHtml(l, opts) {
+  const note = opts.notes && opts.mapKey ? opts.notes.get(l) : null;
+  if (!note) return `<p class="cmt ${l.style}">${esc(l.text)}</p>`;
+  const key = note.key ? opts.mapKey(note.key) : '';
+  if (!opts.partKeys) return `<p class="cmt ${l.style}">${esc(fromNoteText(note.title, key))}</p>`;
+  if (!note.head) return `<p class="cmt ${l.style}">${esc(fromNoteText(note.title, ''))}</p>`;
+  const of = `the parts from ${note.title}`;
+  return `<p class="cmt ${l.style} from"><span>${esc(fromNoteText(note.title, ''))}</span> <span class="tg pk" role="group" aria-label="Key of ${esc(of)}">`
+    + `<button type="button" class="ib" data-part-key="-1" data-n="${note.n}" aria-label="Key down for ${esc(of)}">−</button>`
+    + `<output class="tg-v">${esc(key || 'Key')}</output>`
+    + `<button type="button" class="ib" data-part-key="1" data-n="${note.n}" aria-label="Key up for ${esc(of)}">+</button></span></p>`;
+}
+
+// The "From …" notes of a parsed chart: for each such line its place among them, and for the first of each
+// run of parts from one song (the head), the key of the run.
+function fromNotes(p, chartKey) {
+  const notes = new Map();
+  const runs = [];
+  let n = 0;
+  let run = null;
+  for (const sec of p.sections) {
+    let first = null;
+    for (const l of sec.lines) {
+      if (l.type !== 'comment') continue;
+      const f = fromNote(l.text);
+      if (!f) continue;
+      const info = { n: n++, ...f, head: false };
+      notes.set(l, info);
+      if (!first) first = info;
+    }
+    if (!first) { run = null; continue; }
+    if (!run || run.head.title !== first.title) { first.head = true; run = { head: first, chords: [] }; runs.push(run); }
+    run.chords.push(...chordsOf({ sections: [sec] }));
+  }
+  // a note that does not say its key: told from the chords of its parts
+  for (const r of runs) if (!r.head.key) r.head.key = blockKey(r.chords, chartKey);
+  return notes;
+}
+
 function linesHtml(lines, opts) {
   let out = '';
   for (const l of lines) {
     if (l.type === 'empty') out += '<div class="gap"></div>';
     else if (l.type === 'lyrics') out += lyricLine(l, opts);
-    else if (l.type === 'comment') out += `<p class="cmt ${l.style}">${esc(l.text)}</p>`;
+    else if (l.type === 'comment') out += commentHtml(l, opts);
     else if (l.type === 'tab') out += `<pre class="tab">${esc(l.text)}</pre>`;
     else if (l.type === 'break') out += '<div class="brk"></div>';
   }
@@ -133,9 +174,10 @@ function linesHtml(lines, opts) {
 
 const KIND_LABEL = { chorus: 'Chorus', bridge: 'Bridge', tab: 'Tab', grid: 'Grid' };
 
-// The whole chart. opts: { mapChord, lyricsOnly, numbers, expandChorus }
-export function chartHtml(song, opts) {
+// The whole chart. opts: { mapChord, lyricsOnly, numbers, expandChorus, mapKey, partKeys, chartKey }
+export function chartHtml(song, given) {
   const p = parsed(song);
+  const opts = given.mapKey ? { ...given, notes: fromNotes(p, given.chartKey || '') } : given;
   let lastChorus = null;
   let out = '';
   for (const sec of p.sections) {

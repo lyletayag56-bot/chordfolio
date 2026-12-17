@@ -2,7 +2,7 @@
 // changed. Parts of other songs can be put into it (a medley), and its chords moved, all of them or only the
 // lines that are selected.
 import { esc, debounce } from '../util.js';
-import { parseChordPro, chordsOf, splitParts, partName, partText, shiftChords } from '../chordpro.js';
+import { parseChordPro, chordsOf, splitParts, partName, partText, shiftChords, fromNoteText } from '../chordpro.js';
 import { KEY_CHOICES, guessKey, parseKey, transposeKey, keyDistance } from '../music.js';
 import { chartHtml, display, keyOptions } from '../render.js';
 import { searchSongs, sortTitle } from '../search.js';
@@ -146,6 +146,7 @@ export function mountArrange(el, ctx, setId, itemId) {
               <li><b>Add parts of another song</b> puts the verses or choruses you tick into this chart, in the key you choose, to make one chart of two songs.</li>
               <li><b>Chords − +</b> moves every chord down or up. Select some lines first to move only their chords.</li>
               <li>The key chosen for this song on the set’s page still moves the whole chart.</li>
+              <li>While playing the set, the <b>− +</b> beside “From …” changes the key of the added song’s parts alone.</li>
             </ul>
           </details>
         </div>
@@ -222,7 +223,9 @@ export function mountArrange(el, ctx, setId, itemId) {
     const got = await pickParts(store, { chartKey: chartKey(), places });
     if (!got) return;
     const semis = got.key ? keyDistance(got.written, got.key) : 0;
-    const block = got.parts.map((p, i) => shiftChords(partText(p, { note: i === 0 ? `From “${got.title}”` : '' }), semis, got.key)).join('\n\n');
+    // each part says where it is from and in what key: play mode puts a key control for them at that note
+    const note = fromNoteText(got.title, parseKey(got.written) ? got.written : '');
+    const block = got.parts.map(p => shiftChords(partText(p, { note }), semis, got.key)).join('\n\n');
     let lines = $content.value.split('\n');
     let spots = places;
     // "{chorus}" means the chorus before it. With another song's chorus going in, the ones already here are

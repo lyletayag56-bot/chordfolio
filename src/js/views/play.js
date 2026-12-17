@@ -2,6 +2,7 @@
 // page-turner pedals (Page Up/Down) or a swipe.
 import { esc, clamp, session } from '../util.js';
 import { display } from '../render.js';
+import { moveAdded } from '../chordpro.js';
 import { closePopover } from '../ui.js';
 import { keepAwake, toggleFullscreen, fullscreenSupported } from '../platform.js';
 import { songBody, chordPopover, capoHint } from './song.js';
@@ -69,7 +70,7 @@ export function mountPlay(el, ctx, setId) {
             <p class="facts">${d.key ? `<span class="keychip">Key of ${esc(d.key)}</span>` : ''}${item.own ? '<span class="it-own">Set version</span>' : ''}${d.capo ? `<span>Capo ${d.capo}</span>` : ''}${song.artist ? `<span>${esc(song.artist)}</span>` : ''}${song.time ? `<span>${esc(song.time)}</span>` : ''}${song.tempo ? `<span>${esc(song.tempo)} bpm</span>` : ''}</p>
           </header>
           ${d.capo ? capoHint(d) : ''}
-          ${songBody(song, d, prefs, ctx.view, { setNote: item.notes || '' })}`
+          ${songBody(song, d, prefs, ctx.view, { setNote: item.notes || '', partKeys: !!item.own })}`
         : `<div class="empty missing-song"><h2>${MISSING[why][0]}</h2><p>${MISSING[why][2]}</p></div>`}
       </article>
       <nav class="play-nav" aria-label="Songs in this set">
@@ -99,6 +100,17 @@ export function mountPlay(el, ctx, setId) {
     if (!d.written) return;
     const target = display(song, { transpose: d.transpose + by }).key;
     store.patchSet(setId, { items: set.items.map((it, i) => (i === index ? { ...it, key: target } : it)) });
+  }
+
+  // Moves the parts taken from another song, by the buttons at their "From …" note; the rest of the chart stays.
+  function movePart(n, by) {
+    const set = store.set(setId);
+    const item = set && set.items[index];
+    if (!item || !item.own) return;
+    const d = display(itemSong(store, item), { setKey: item.key });
+    const content = moveAdded(item.own.content, n, by, d.written);
+    if (!content || content === item.own.content) return;
+    store.patchSet(setId, { items: set.items.map((it, i) => (i === index ? { ...it, own: { ...it.own, content } } : it)) });
   }
 
   const atBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
@@ -138,6 +150,8 @@ export function mountPlay(el, ctx, setId) {
   };
 
   const onClick = e => {
+    const part = e.target.closest('[data-part-key]');
+    if (part) { movePart(Number(part.dataset.n), Number(part.dataset.partKey)); return; }
     const chord = e.target.closest('.ch[data-chord]');
     if (chord) { chordPopover(chord, chord.dataset.chord, ctx); return; }
     const b = e.target.closest('[data-act]');

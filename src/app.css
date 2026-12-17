@@ -230,6 +230,10 @@ select { cursor: pointer; }
 .an { display: block; font: italic .78em/1.6 var(--f-ui); color: var(--muted); padding-right: .4em; }
 .gap { height: .7em; }
 .cmt { margin: .2em 0 .45em; font-style: italic; color: var(--muted); font-size: .86em; }
+.cmt.from { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.pk { font-style: normal; font-size: 15px; min-height: 38px; color: var(--ink); }
+.pk .ib { height: 34px; min-width: 38px; font-size: 16px; }
+.pk .tg-v { color: var(--chord); min-width: 2.4em; }
 .cmt.box { font-style: normal; border: 1px solid var(--line-2); border-radius: 6px; padding: .15em .5em; display: inline-block; }
 .cue { display: inline-block; margin: 0 0 1em; padding: .1em .7em; border-radius: 99px; background: var(--soft); font: 600 .82em/1.5 var(--f-head); color: var(--muted); }
 .cue::before { content: "↻ "; }
@@ -551,7 +555,7 @@ body.with-parts-bar .page, body.with-parts-bar .list-pane { padding-bottom: 88px
 
 /* --- print (open web only) ---------------------------------------------------------------------- */
 @media print {
-  .top, .banner, .tools, .hint, .dg-head, .back, .list-pane, .toast, .webfind, .play-top, .play-nav, .parts-bar { display: none !important; }
+  .top, .banner, .tools, .hint, .dg-head, .back, .list-pane, .toast, .webfind, .play-top, .play-nav, .parts-bar, .pk { display: none !important; }
   .lib { display: block; }
   .detail-pane { display: block !important; }
   .song { padding: 0; max-width: none; }

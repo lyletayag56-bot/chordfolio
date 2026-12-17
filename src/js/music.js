@@ -243,6 +243,19 @@ export function chordTones(chord) {
 }
 
 // Best guess at a song's key from its chords: the first chord, which is usually the tonic.
+// The key a few chords are most likely in: the chart's own key when every one of them belongs to it, else
+// what the first of them suggests.
+export function blockKey(chords, chartKey) {
+  const k = parseKey(chartKey);
+  if (k) {
+    const tonic = k.minor ? mod12(k.pc + 3) : k.pc;
+    const scale = new Set([0, 2, 4, 5, 7, 9, 11].map(s => mod12(tonic + s)));
+    const roots = chords.map(c => parseChord(unwrap(c)[1])).filter(Boolean);
+    if (roots.length && roots.every(p => scale.has(p.rootPc))) return k.name;
+  }
+  return guessKey(chords);
+}
+
 export function guessKey(chords) {
   for (const c of chords) {
     const [, inner] = unwrap(c);

@@ -21,6 +21,7 @@ set lists for services, rehearsals and gigs.
   the same song in other sets. **Add parts of another song** puts the verses or choruses you tick into the chart,
   in the key you choose, to make one chart of two songs (a medley). **Chords − +** moves every chord, or only
   the chords in the lines you select. The row is marked "Set version", and you can go back to the library song.
+  While playing the set, a small **− key +** beside "From …" changes the key of the added song's parts alone.
 - **Adding songs.** The library starts with 25 hymns, carols and folk songs in the public domain. For anything
   else, on the website version, type the song into **Import** (or press **Search the web** when the song list has
   no match): the versions on Ultimate Guitar are listed, and **Add** puts one in your library. A link to a chord

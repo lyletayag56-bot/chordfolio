@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  splitParts, partName, partText, shiftChords,
+  splitParts, partName, partText, shiftChords, moveAdded, fromNote, fromNoteText,
   parseChordPro, parseLyricLine, chordsOverLyricsToChordPro, detectFormat, extractMeta, buildChordPro,
   toPlainText, sniffHeader, matchSectionHeader, chordsOf, lyricsText,
 } from '../src/js/chordpro.js';
@@ -156,4 +156,30 @@ test('chords in a piece of chart move without the words', () => {
   assert.equal(shiftChords('[G] [Em]', -2), '[F] [Dm]');
   assert.equal(shiftChords('[G] [Em]', 12), '[G] [Em]');
   assert.equal(shiftChords('no chords [here?]', 3), 'no chords [here?]');
+});
+
+test('the parts taken from another song change key by themselves', () => {
+  const chart = ['{start_of_verse: Verse 1}', '[G]One [C]two', '{end_of_verse}', '',
+    '{start_of_bridge: Bridge}', '{c: From “All Hail”}', 'Let [D]every [Em]knee [C]bow [G] [G/B]', '{end_of_bridge}', '',
+    '{start_of_verse: Verse 2}', '{c: From “All Hail”}', '[Gsus]more', '{end_of_verse}', '',
+    '{start_of_chorus}', '{c: From “Other Song” · Key of E}', '[E]la [B]la', '{end_of_chorus}', '',
+    '{start_of_verse: Verse 3}', '[G]mine', '{end_of_verse}'].join('\n');
+  const up = moveAdded(chart, 0, 1, 'G').split('\n');
+  assert.equal(up[1], '[G]One [C]two', 'the chart they were put into stays');
+  assert.equal(up[5], '{c: From “All Hail” · Key of Ab}', 'a note that did not say its key takes the chart’s, and says so from then on');
+  assert.equal(up[6], 'Let [Eb]every [Fm]knee [Db]bow [Ab] [Ab/C]');
+  assert.deepEqual(up.slice(10, 12), ['{c: From “All Hail” · Key of Ab}', '[Absus]more'], 'the next part from the same song goes with it');
+  assert.deepEqual(up.slice(15, 17), ['{c: From “Other Song” · Key of E}', '[E]la [B]la'], 'parts from a third song do not');
+  assert.equal(up[20], '[G]mine');
+  assert.equal(moveAdded(chart, 1, 1, 'G'), up.join('\n'), 'whichever of its notes is used');
+  const other = moveAdded(chart, 2, -2, 'G').split('\n');
+  assert.deepEqual(other.slice(15, 17), ['{c: From “Other Song” · Key of D}', '[D]la [A]la']);
+  assert.equal(other[6], 'Let [D]every [Em]knee [C]bow [G] [G/B]');
+  assert.equal(moveAdded(chart, 3, 1, 'G'), null, 'no such note');
+  assert.deepEqual(fromNote('From “A “quoted” one” · Key of F#m'), { title: 'A “quoted” one', key: 'F#m' });
+  assert.equal(fromNote('Slowly'), null);
+  assert.equal(shiftChords('{c: From “X” · Key of G}\n[G]la', 2), '{c: From “X” · Key of A}\n[A]la', 'a note that names a key moves with its chords');
+  const plain = toPlainText(parseChordPro('{c: From “X” · Key of G}\n[G]la'), { mapChord: c => c, mapKey: () => 'Bb' });
+  assert.match(plain, /\(From “X” · Key of Bb\)/, 'and in a text export it names the key shown');
+  assert.equal(fromNoteText('X', ''), 'From “X”');
 });

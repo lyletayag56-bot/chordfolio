@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseChord, isChordLine, parseKey, transposeKey, transposeChord, keySpelling, chordToNashville,
-  chordTones, guessKey, keyDistance,
+  chordTones, guessKey, blockKey, keyDistance,
 } from '../src/js/music.js';
 
 test('parseChord reads roots, suffixes and bass notes', () => {
@@ -91,4 +91,12 @@ test('guessKey takes the first chord', () => {
   assert.equal(guessKey(['Em', 'G', 'D']), 'Em');
   assert.equal(guessKey(['x', 'Bb', 'F']), 'Bb');
   assert.equal(guessKey([]), '');
+});
+
+test('the key of a few chords is the chart’s key when they all belong to it', () => {
+  assert.equal(blockKey(['D', 'Em', 'C', 'G', 'G/B', 'Gsus'], 'G'), 'G');
+  assert.equal(blockKey(['G', 'G7', 'C', '(Em)', 'D'], 'D'), 'G', 'C is not in D: the first chord says');
+  assert.equal(blockKey(['Am', 'F', 'C', 'G'], 'Am'), 'Am');
+  assert.equal(blockKey(['E', 'B'], ''), 'E');
+  assert.equal(blockKey([], 'G'), '');
 });

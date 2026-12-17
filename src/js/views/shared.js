@@ -2,7 +2,8 @@
 import { esc, fmtDate, relDay, todayYmd, safeFilename } from '../util.js';
 import { chordCard } from '../diagrams.js';
 import { display, chordMapper, uniqueChords, transposedChordPro, parsed } from '../render.js';
-import { buildChordPro, toPlainText } from '../chordpro.js';
+import { buildChordPro, toPlainText, shiftChords } from '../chordpro.js';
+import { transposeKey } from '../music.js';
 import { menu, toast, dialog } from '../ui.js';
 
 export const webSearch = q => ({
@@ -36,7 +37,7 @@ export function instrumentPicker(current, id) {
 export function songText(song, opts = {}) {
   const d = display(song, opts);
   const map = chordMapper(d, opts.chordStyle || 'letters');
-  return toPlainText(parsed(song), { mapChord: map, title: song.title, artist: song.artist, key: d.key, capo: d.capo, shapes: d.shapeKey });
+  return toPlainText(parsed(song), { mapChord: map, mapKey: k => transposeKey(k, d.transpose), title: song.title, artist: song.artist, key: d.key, capo: d.capo, shapes: d.shapeKey });
 }
 
 // ChordPro keeps the chords at concert pitch, in the key shown: {capo} says where the capo goes.
@@ -64,8 +65,7 @@ export function ownStart(store, item) {
   const song = itemSong(store, item);
   if (!song) return null;
   const d = display(song, { setKey: item.key });
-  const map = chordMapper({ ...d, shift: d.transpose, shapeKey: d.key }, 'letters');
-  return { title: song.title, key: d.key || '', content: transposedChordPro(song, map) };
+  return { title: song.title, key: d.key || '', content: shiftChords(song.content || '', d.transpose, d.key) };
 }
 
 export function setText(set, store, { charts = false } = {}) {

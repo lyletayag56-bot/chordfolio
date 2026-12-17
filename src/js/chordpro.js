@@ -1,5 +1,5 @@
 // ChordPro: parse, build, convert from "chords over lyrics" text, and export as plain text.
-import { parseChord, isChordLine, isChordToken, isNoChord, guessKey, keySpelling, transposeKey, transposeChord } from './music.js';
+import { parseChord, isChordLine, isChordToken, isNoChord, guessKey, blockKey, keySpelling, transposeKey, transposeChord } from './music.js';
 
 const ALIASES = {
   t: 'title', st: 'subtitle', c: 'comment', ci: 'comment_italic', cb: 'comment_box',
@@ -237,14 +237,70 @@ export function partText(part, { note = '' } = {}) {
   return [`{start_of_${kind}${p.label ? ': ' + p.label : ''}}`, ...(note && !tabs ? [`{c: ${note}}`] : []), ...lines, `{end_of_${kind}}`].join('\n');
 }
 
+// The note that heads a part taken from another song: "From “Title”", then the key the part is in.
+const FROM_RE = /^From “(.+)”(?:\s*·\s*Key of ([A-G][#b]?m?))?\s*$/;
+export function fromNote(text) {
+  const m = FROM_RE.exec(String(text || ''));
+  return m ? { title: m[1], key: m[2] || '' } : null;
+}
+export const fromNoteText = (title, key) => `From “${title}”${key ? ` · Key of ${key}` : ''}`;
+const NOTE_LINE = /^(\s*\{\s*(?:c|comment)\s*:\s*From “.+”\s*·\s*Key of )([A-G][#b]?m?)(\s*\}\s*)$/gm;
+
 // Chart text with every chord moved up or down by a number of semitones. toKey is the key the result is in,
 // for naming sharps and flats; without it the key is taken from the first chord. [*notes] are left as they are.
+// A "From …" note that names a key is moved with its chords.
 export function shiftChords(text, semis, toKey) {
   if (!semis || semis % 12 === 0) return text;
   const found = [];
   String(text).replace(/\[([^[\]]+)\]/g, (m, c) => { if (!c.startsWith('*')) found.push(c.trim()); return m; });
   const spelling = keySpelling(toKey || transposeKey(guessKey(found), semis) || 'C');
-  return String(text).replace(/\[([^[\]]+)\]/g, (m, c) => (c.startsWith('*') ? m : '[' + transposeChord(c.trim(), semis, spelling) + ']'));
+  return String(text)
+    .replace(/\[([^[\]]+)\]/g, (m, c) => (c.startsWith('*') ? m : '[' + transposeChord(c.trim(), semis, spelling) + ']'))
+    .replace(NOTE_LINE, (m, a, k, z) => a + transposeKey(k, semis) + z);
+}
+
+// The "From …" notes of a chart in the order they are written, each with its line number. Those inside a tab
+// are plain text there, and do not count.
+function noteLines(lines) {
+  const out = [];
+  let tab = false;
+  lines.forEach((line, i) => {
+    const d = parseDirective(line);
+    if (tab) { if (d && d.name.startsWith('end_of_')) tab = false; return; }
+    if (!d) return;
+    if (d.name === 'start_of_tab' || d.name === 'start_of_grid') { tab = true; return; }
+    if (!['comment', 'comment_italic', 'comment_box', 'highlight'].includes(d.name)) return;
+    const f = fromNote(d.value);
+    if (f) out.push({ line: i, ...f });
+  });
+  return out;
+}
+
+// Moves the chords of the parts taken from one other song, and nothing else: the part that holds the chart's
+// nth "From …" note, with the parts next to it that came from the same song. chartKey is the key of the chart
+// they sit in, used to tell their key when the note does not say. Gives the new text, or null.
+export function moveAdded(text, n, semis, chartKey = '') {
+  const lines = normalizeText(text).split('\n');
+  const notes = noteLines(lines);
+  const hit = notes[n];
+  if (!hit || !semis) return null;
+  const parts = splitParts(text);
+  const mine = p => p.kind !== 'tab' && p.kind !== 'grid' && notes.some(x => x.line >= p.from && x.line < p.to && x.title === hit.title);
+  const at = parts.findIndex(p => hit.line >= p.from && hit.line < p.to);
+  if (at < 0) return null;
+  let a = at, b = at;
+  while (a > 0 && mine(parts[a - 1])) a--;
+  while (b < parts.length - 1 && mine(parts[b + 1])) b++;
+  const run = parts.slice(a, b + 1);
+  const key = hit.key || blockKey(chordsOf(parseChordPro(run.map(p => lines.slice(p.from, p.to).join('\n')).join('\n'))), chartKey);
+  const toKey = key ? transposeKey(key, semis) : '';
+  for (const p of run) {
+    const moved = shiftChords(lines.slice(p.from, p.to).join('\n'), semis, toKey).split('\n');
+    lines.splice(p.from, p.to - p.from, ...moved);
+  }
+  // a note that did not say its key says it from now on
+  if (toKey) for (const x of notes) if (!x.key && x.line >= run[0].from && x.line < run[run.length - 1].to) lines[x.line] = `{c: ${fromNoteText(x.title, toKey)}}`;
+  return lines.join('\n');
 }
 
 // Pull metadata directives out of a ChordPro text: { meta, body }
@@ -474,7 +530,7 @@ function lyricRows(segments, mapChord) {
 }
 
 // Render a parsed song as monospace chords-over-lyrics text.
-export function toPlainText(parsed, { mapChord = c => c, title, artist, key, capo, shapes, showChords = true } = {}) {
+export function toPlainText(parsed, { mapChord = c => c, mapKey, title, artist, key, capo, shapes, showChords = true } = {}) {
   const out = [];
   if (title) out.push(title);
   if (artist) out.push(artist);
@@ -485,7 +541,10 @@ export function toPlainText(parsed, { mapChord = c => c, title, artist, key, cap
     if (sec.label || (sec.type !== 'none' && sec.type !== 'verse')) out.push('[' + (sec.label || tidyLabel(sec.type)) + ']');
     for (const l of sec.lines) {
       if (l.type === 'empty') out.push('');
-      else if (l.type === 'comment') out.push('(' + l.text + ')');
+      else if (l.type === 'comment') {
+        const f = mapKey && fromNote(l.text);
+        out.push('(' + (f && f.key ? fromNoteText(f.title, mapKey(f.key)) : l.text) + ')');
+      }
       else if (l.type === 'cue') out.push('(' + l.text + ')');
       else if (l.type === 'tab') out.push(l.text);
       else if (l.type === 'lyrics') {

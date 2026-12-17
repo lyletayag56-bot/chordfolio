@@ -2,6 +2,7 @@
 import { esc, clamp } from '../util.js';
 import { display, chordMapper, chartHtml, uniqueChords, keyOptions, suggestCapo } from '../render.js';
 import { chordCard } from '../diagrams.js';
+import { transposeKey } from '../music.js';
 import { menu, popover, closePopover, toast, confirmDialog, copyOrShow } from '../ui.js';
 import { saveFile, canSaveFiles, chordproExt, canPrint } from '../platform.js';
 import {
@@ -41,11 +42,14 @@ export function capoHint(d) {
 }
 
 // Diagrams, chart, notes and credit for a song shown with display d.
-export function songBody(song, d, prefs, view, { setNote = '' } = {}) {
+export function songBody(song, d, prefs, view, { setNote = '', partKeys = false } = {}) {
   const numbers = prefs.chordStyle === 'nashville' && !!d.written;
   const map = chordMapper(d, numbers ? 'nashville' : 'letters');
   const letterMap = chordMapper(d, 'letters');
-  const chart = chartHtml(song, { mapChord: map, lyricsOnly: view.lyricsOnly, numbers, expandChorus: prefs.expandChorus });
+  const chart = chartHtml(song, {
+    mapChord: map, lyricsOnly: view.lyricsOnly, numbers, expandChorus: prefs.expandChorus,
+    mapKey: k => transposeKey(k, d.transpose), partKeys: partKeys && !view.lyricsOnly, chartKey: d.written,
+  });
   const strip = view.lyricsOnly ? '' : diagramStrip(uniqueChords(song, letterMap), prefs.instrument);
   const notes = [setNote, song.notes].filter(Boolean).map(n => `<p>${esc(n)}</p>`).join('');
   return `${strip}
