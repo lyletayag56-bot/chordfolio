@@ -12,7 +12,8 @@ set lists for services, rehearsals and gigs.
 - **Key and capo.** Move a song up or down by semitones, or pick a key. Set a capo and the chart shows the shapes
   to play. When a capo would let you play in easy open shapes, a tip offers it. Chords can also be shown as
   Nashville numbers (1–4–5).
-- **Sets.** A set is the songs for one date, in order, each in the key you will play it. Drag or use the arrows to
+- **Sets.** A set is the songs for one date, in order, each in the key you will play it. The list of sets runs
+  from the newest date to the oldest, or the other way round if you choose **Oldest first**. Drag or use the arrows to
   reorder. **Play set** shows one song at a time, full screen: arrow keys or swipes change song, and Page Down
   scrolls, then moves on at the end of a song, so Bluetooth page-turner pedals work. **Lyrics** hides the chords.
   A song goes into a set once.

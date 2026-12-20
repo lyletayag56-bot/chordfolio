@@ -4,7 +4,7 @@ import { display, keyOptions } from '../render.js';
 import { searchSongs, sortTitle } from '../search.js';
 import { menu, toast, confirmDialog, copyOrShow } from '../ui.js';
 import { saveFile, canSaveFiles } from '../platform.js';
-import { groupSets, newSetDialog, setText, itemSong, MISSING } from './shared.js';
+import { orderSets, newSetDialog, setText, itemSong, MISSING } from './shared.js';
 
 const PENCIL = '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 17l1-4L14.5 2.5a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L7 16l-4 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12.5 4.5l3 3" stroke="currentColor" stroke-width="1.6"/></svg>';
 
@@ -32,8 +32,8 @@ export function mountSets(el, ctx) {
 
   function render() {
     const all = store.sets();
-    const { upcoming, past, undated } = groupSets(all);
-    const group = (title, list) => (list.length ? `<section class="set-group"><h2 class="h2">${title}</h2><ul class="set-cards" role="list">${list.map(card).join('')}</ul></section>` : '');
+    const order = store.prefs().setOrder === 'old' ? 'old' : 'new';
+    const groups = orderSets(all, order).map(g => `<section class="set-group"><h2 class="h2">${g.title}</h2><ul class="set-cards" role="list">${g.list.map(card).join('')}</ul></section>`).join('');
     const samples = all.filter(s => s.sample).map(s => `“${s.name}”`);
     const sampleNote = !samples.length ? '' : samples.length === 1
       ? `${samples[0]} is a sample to show how sets work. Change it or delete it as you like.`
@@ -41,9 +41,14 @@ export function mountSets(el, ctx) {
     el.innerHTML = `<div class="page sets">
       <div class="page-head">
         <h1 class="h1">Sets</h1>
-        <button type="button" class="btn primary" data-act="new">New set</button>
+        <span class="page-tools">
+          ${all.length > 1 ? `<label class="sort"><span class="sr">Order of sets</span><select id="sets-sort" aria-label="Order of sets">
+            <option value="new"${order === 'new' ? ' selected' : ''}>Newest first</option><option value="old"${order === 'old' ? ' selected' : ''}>Oldest first</option>
+          </select></label>` : ''}
+          <button type="button" class="btn primary" data-act="new">New set</button>
+        </span>
       </div>
-      ${all.length ? `${group('Coming up', upcoming)}${group('No date', undated)}${group('Past', past)}
+      ${all.length ? `${groups}
         ${sampleNote ? `<p class="muted small">${esc(sampleNote)}</p>` : ''}`
       : `<div class="empty"><h2>No sets yet</h2><p>A set is the songs for one service, rehearsal or gig, in order, each in the key you will play it.</p><p><button type="button" class="btn primary" data-act="new">Make a set</button>${store.hiddenStarters() ? ' <button type="button" class="btn" data-act="restore">Bring back the sample sets</button>' : ''}</p></div>`}
     </div>`;
@@ -57,11 +62,18 @@ export function mountSets(el, ctx) {
       if (id) ctx.navigate('set-' + id);
     } else if (b.dataset.act === 'restore') store.restoreStarters();
   };
+  const onChange = e => { if (e.target.id === 'sets-sort') store.setPrefs({ setOrder: e.target.value }); };
   el.addEventListener('click', onClick);
+  el.addEventListener('change', onChange);
   render();
   return {
-    update(what) { if (what === 'sets' || what === 'songs') render(); },
-    destroy() { el.removeEventListener('click', onClick); },
+    update(what) {
+      if (what !== 'sets' && what !== 'songs' && what !== 'prefs') return;
+      const sorting = document.activeElement && document.activeElement.id === 'sets-sort';
+      render();
+      if (sorting) { const s = el.querySelector('#sets-sort'); if (s) s.focus({ preventScroll: true }); }
+    },
+    destroy() { el.removeEventListener('click', onClick); el.removeEventListener('change', onChange); },
   };
 }
 

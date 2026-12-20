@@ -150,6 +150,8 @@ select { cursor: pointer; }
 .h1 { font: 600 clamp(32px, 4.4vw, 44px)/1.05 var(--f-head); margin: 0; text-wrap: balance; }
 .h2 { font: 600 24px/1.15 var(--f-head); margin: 0 0 10px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+.page-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.page-tools .sort select { min-height: 44px; font-weight: 700; }
 .card { border: 1px solid var(--line); border-radius: 14px; padding: clamp(16px, 2.4vw, 26px); margin: 0 0 18px; background: var(--bg); }
 .back { display: none; text-decoration: none; font-weight: 700; color: var(--chord); min-height: 44px; align-items: center; }
 .empty { padding: 48px 8px; text-align: center; }
@@ -2436,6 +2438,7 @@ const PREF_DEFAULTS = {
   columns: true,
   expandChorus: true,
   scrollSpeed: 3,
+  setOrder: 'new', // the list of sets: new (latest date first) | old (earliest date first)
   relay: '', // address of the viewer's own relay for fetching chord pages (see relay/worker.js)
 };
 
@@ -5014,6 +5017,18 @@ function groupSets(sets) {
   return { upcoming, past, undated };
 }
 
+// The list of sets in order of date, as groups with a heading each. order 'new' runs from the latest date down
+// to the earliest (sets to come, then past ones); 'old' runs the other way. Sets with no date come last, in the
+// order they were made.
+function orderSets(sets, order = 'new', today = todayYmd()) {
+  const dir = order === 'old' ? 1 : -1;
+  const byDate = (a, b) => dir * a.date.localeCompare(b.date) || a.name.localeCompare(b.name);
+  const upcoming = { title: 'Coming up', list: sets.filter(s => s.date && s.date >= today).sort(byDate) };
+  const past = { title: 'Past', list: sets.filter(s => s.date && s.date < today).sort(byDate) };
+  const undated = { title: 'No date', list: sets.filter(s => !s.date).sort((a, b) => dir * ((a.createdAt || 0) - (b.createdAt || 0)) || a.name.localeCompare(b.name)) };
+  return [...(dir < 0 ? [upcoming, past] : [past, upcoming]), undated].filter(g => g.list.length);
+}
+
 function setLabel(set) {
   if (!set.date) return set.name;
   const rel = relDay(set.date);
@@ -5112,7 +5127,7 @@ function createAutoscroll(onChange) {
     get running() { return !!raf; },
   };
 }
-return { webSearch, MISSING, INSTRUMENT_LABEL, diagramStrip, instrumentPicker, songText, songChordPro, itemSong, ownStart, setText, songMenuFilename, groupSets, setLabel, addToSetMenu, newSetDialog, chordsForDiagrams, createAutoscroll };
+return { webSearch, MISSING, INSTRUMENT_LABEL, diagramStrip, instrumentPicker, songText, songChordPro, itemSong, ownStart, setText, songMenuFilename, groupSets, orderSets, setLabel, addToSetMenu, newSetDialog, chordsForDiagrams, createAutoscroll };
 })();
 
 // ---- js/relay.js
@@ -9550,7 +9565,7 @@ const { display, keyOptions } = __m["js/render.js"];
 const { searchSongs, sortTitle } = __m["js/search.js"];
 const { menu, toast, confirmDialog, copyOrShow } = __m["js/ui.js"];
 const { saveFile, canSaveFiles } = __m["js/platform.js"];
-const { groupSets, newSetDialog, setText, itemSong, MISSING } = __m["js/views/shared.js"];
+const { orderSets, newSetDialog, setText, itemSong, MISSING } = __m["js/views/shared.js"];
 
 const PENCIL = '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 17l1-4L14.5 2.5a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L7 16l-4 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12.5 4.5l3 3" stroke="currentColor" stroke-width="1.6"/></svg>';
 
@@ -9578,8 +9593,8 @@ function mountSets(el, ctx) {
 
   function render() {
     const all = store.sets();
-    const { upcoming, past, undated } = groupSets(all);
-    const group = (title, list) => (list.length ? `<section class="set-group"><h2 class="h2">${title}</h2><ul class="set-cards" role="list">${list.map(card).join('')}</ul></section>` : '');
+    const order = store.prefs().setOrder === 'old' ? 'old' : 'new';
+    const groups = orderSets(all, order).map(g => `<section class="set-group"><h2 class="h2">${g.title}</h2><ul class="set-cards" role="list">${g.list.map(card).join('')}</ul></section>`).join('');
     const samples = all.filter(s => s.sample).map(s => `“${s.name}”`);
     const sampleNote = !samples.length ? '' : samples.length === 1
       ? `${samples[0]} is a sample to show how sets work. Change it or delete it as you like.`
@@ -9587,9 +9602,14 @@ function mountSets(el, ctx) {
     el.innerHTML = `<div class="page sets">
       <div class="page-head">
         <h1 class="h1">Sets</h1>
-        <button type="button" class="btn primary" data-act="new">New set</button>
+        <span class="page-tools">
+          ${all.length > 1 ? `<label class="sort"><span class="sr">Order of sets</span><select id="sets-sort" aria-label="Order of sets">
+            <option value="new"${order === 'new' ? ' selected' : ''}>Newest first</option><option value="old"${order === 'old' ? ' selected' : ''}>Oldest first</option>
+          </select></label>` : ''}
+          <button type="button" class="btn primary" data-act="new">New set</button>
+        </span>
       </div>
-      ${all.length ? `${group('Coming up', upcoming)}${group('No date', undated)}${group('Past', past)}
+      ${all.length ? `${groups}
         ${sampleNote ? `<p class="muted small">${esc(sampleNote)}</p>` : ''}`
       : `<div class="empty"><h2>No sets yet</h2><p>A set is the songs for one service, rehearsal or gig, in order, each in the key you will play it.</p><p><button type="button" class="btn primary" data-act="new">Make a set</button>${store.hiddenStarters() ? ' <button type="button" class="btn" data-act="restore">Bring back the sample sets</button>' : ''}</p></div>`}
     </div>`;
@@ -9603,11 +9623,18 @@ function mountSets(el, ctx) {
       if (id) ctx.navigate('set-' + id);
     } else if (b.dataset.act === 'restore') store.restoreStarters();
   };
+  const onChange = e => { if (e.target.id === 'sets-sort') store.setPrefs({ setOrder: e.target.value }); };
   el.addEventListener('click', onClick);
+  el.addEventListener('change', onChange);
   render();
   return {
-    update(what) { if (what === 'sets' || what === 'songs') render(); },
-    destroy() { el.removeEventListener('click', onClick); },
+    update(what) {
+      if (what !== 'sets' && what !== 'songs' && what !== 'prefs') return;
+      const sorting = document.activeElement && document.activeElement.id === 'sets-sort';
+      render();
+      if (sorting) { const s = el.querySelector('#sets-sort'); if (s) s.focus({ preventScroll: true }); }
+    },
+    destroy() { el.removeEventListener('click', onClick); el.removeEventListener('change', onChange); },
   };
 }
 

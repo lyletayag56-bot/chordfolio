@@ -17,6 +17,7 @@ export const PREF_DEFAULTS = {
   columns: true,
   expandChorus: true,
   scrollSpeed: 3,
+  setOrder: 'new', // the list of sets: new (latest date first) | old (earliest date first)
   relay: '', // address of the viewer's own relay for fetching chord pages (see relay/worker.js)
 };
 

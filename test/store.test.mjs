@@ -190,3 +190,17 @@ test('a set keeps its own version of a song, and the library song stays as it is
   assert.equal(orphan.content, '[G]Still [C]here');
   assert.equal(itemSong(store, { id: 'x', songId: 'no-such-song-zz99' }), null);
 });
+
+test('the list of sets runs from the newest date to the oldest, or the other way', async () => {
+  const { orderSets } = await import('../src/js/views/shared.js');
+  const sets = [
+    { id: 'a', name: 'Last month', date: '2026-11-15' }, { id: 'b', name: 'Next week', date: '2026-12-27' },
+    { id: 'c', name: 'Today', date: '2026-12-20' }, { id: 'd', name: 'Long ago', date: '2025-03-02' },
+    { id: 'e', name: 'Ideas', date: '', createdAt: 5 }, { id: 'f', name: 'Later ideas', date: '', createdAt: 9 }, { id: 'g', name: 'New year', date: '2027-01-03' },
+  ];
+  const ids = order => orderSets(sets.slice(), order, '2026-12-20').map(g => [g.title, g.list.map(s => s.id).join('')]);
+  assert.deepEqual(ids('new'), [['Coming up', 'gbc'], ['Past', 'ad'], ['No date', 'fe']]);
+  assert.deepEqual(ids('old'), [['Past', 'da'], ['Coming up', 'cbg'], ['No date', 'ef']]);
+  assert.deepEqual(ids(undefined), ids('new'), 'newest first unless asked');
+  assert.deepEqual(orderSets([sets[0]], 'new', '2026-12-20').map(g => g.title), ['Past'], 'no heading for a group with nothing in it');
+});

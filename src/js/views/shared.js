@@ -98,6 +98,18 @@ export function groupSets(sets) {
   return { upcoming, past, undated };
 }
 
+// The list of sets in order of date, as groups with a heading each. order 'new' runs from the latest date down
+// to the earliest (sets to come, then past ones); 'old' runs the other way. Sets with no date come last, in the
+// order they were made.
+export function orderSets(sets, order = 'new', today = todayYmd()) {
+  const dir = order === 'old' ? 1 : -1;
+  const byDate = (a, b) => dir * a.date.localeCompare(b.date) || a.name.localeCompare(b.name);
+  const upcoming = { title: 'Coming up', list: sets.filter(s => s.date && s.date >= today).sort(byDate) };
+  const past = { title: 'Past', list: sets.filter(s => s.date && s.date < today).sort(byDate) };
+  const undated = { title: 'No date', list: sets.filter(s => !s.date).sort((a, b) => dir * ((a.createdAt || 0) - (b.createdAt || 0)) || a.name.localeCompare(b.name)) };
+  return [...(dir < 0 ? [upcoming, past] : [past, upcoming]), undated].filter(g => g.list.length);
+}
+
 export function setLabel(set) {
   if (!set.date) return set.name;
   const rel = relDay(set.date);

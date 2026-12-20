@@ -128,6 +128,8 @@ select { cursor: pointer; }
 .h1 { font: 600 clamp(32px, 4.4vw, 44px)/1.05 var(--f-head); margin: 0; text-wrap: balance; }
 .h2 { font: 600 24px/1.15 var(--f-head); margin: 0 0 10px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+.page-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.page-tools .sort select { min-height: 44px; font-weight: 700; }
 .card { border: 1px solid var(--line); border-radius: 14px; padding: clamp(16px, 2.4vw, 26px); margin: 0 0 18px; background: var(--bg); }
 .back { display: none; text-decoration: none; font-weight: 700; color: var(--chord); min-height: 44px; align-items: center; }
 .empty { padding: 48px 8px; text-align: center; }
