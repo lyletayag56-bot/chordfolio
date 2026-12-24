@@ -101,7 +101,10 @@ function wordsWorker() {
       revision: m.revision, dtype: m.dtype, device: m.device,
       progress_callback: p => { if (p.status === 'progress_total') self.postMessage({ type: 'loading', loaded: p.loaded, total: p.total }); },
     });
-    if (m.device === 'webgpu' && !(await sound(KNOWN[m.name]))) throw new Error('This graphics chip does not give the right answers.');
+    if (m.device !== 'webgpu') return;
+    // a chip that takes minutes over a few seconds of sound is no help either
+    const patience = new Promise(done => setTimeout(done, 90000, false));
+    if (!(await Promise.race([sound(KNOWN[m.name]), patience]))) throw new Error('This graphics chip does not give the right answers, or not soon enough.');
   }
 
   // One piece of singing: [{ text, start, end }] in seconds from its start; phrases rather than words from Whisper.

@@ -2,7 +2,7 @@
 // A page opened with ?parts is also kept apart from other sites (cross-origin isolation, which GitHub Pages cannot ask
 // for itself), so that what listens to songs and splits them may run on several threads. The networks under models/ are
 // kept by the page itself, once they are asked for (runtime.js).
-const CACHE = 'chordfolio-d663b6a999';
+const CACHE = 'chordfolio-14862bcb70';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));

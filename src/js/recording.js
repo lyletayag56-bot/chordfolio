@@ -58,11 +58,11 @@ function faintParts(parts) {
 export async function takeApart(name, { left, right }, { onProgress = () => {}, signal, more = {} } = {}) {
   const duration = left.length / RATE;
   // A test may stand in its own runtime and model (see test/smoke.mjs).
-  const stand = window.__chordfolioPartsTest || {}, backend = stand.runtime ? 'wasm' : (await graphics()) ? 'webgpu' : 'wasm';
+  const stand = window.__chordfolioPartsTest || {}, backend = stand.backend || ((await graphics()) ? 'webgpu' : 'wasm');
   keepAwake(true);
   let parts;
   try {
-    parts = await splitSong(left, right, { signal, backend, onProgress, ...(stand.runtime ? { runtime: stand.runtime } : {}), ...(stand.model ? { model: stand.model } : {}) });
+    parts = await splitSong(left, right, { signal, backend, onProgress, ...stand });
   } finally { keepAwake(false); }
   const meta = {
     id: 'split-' + Date.now().toString(36),

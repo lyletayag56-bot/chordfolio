@@ -9,22 +9,27 @@ const wrong = why => { throw new Error('not what the page should send: ' + why);
 `;
 
 // The splitter "splits" by channel: the voice is the left channel and everything else the right, so a sung line on one
-// side and a band on the other come apart as they should. slow: thousandths of a second a window takes.
-const SPLITTER = slow => `${COMMON}export const InferenceSession = {
+// side and a band on the other come apart as they should. slow: thousandths of a second a window takes. trouble: what is
+// wrong with the graphics chip, where it is to be used: 'hangs' or 'miscounts'.
+const SPLITTER = (slow, trouble) => `${COMMON}export const InferenceSession = {
   async create(graph, options) {
     const extra = options.externalData && options.externalData[0];
-    if (!(graph instanceof Uint8Array) || options.executionProviders[0] !== 'wasm') wrong('the graph');
+    const chip = options.executionProviders[0];
+    if (!(graph instanceof Uint8Array) || !['wasm', 'webgpu'].includes(chip)) wrong('the graph');
+    let calls = 0;
     if (!extra || !(extra.data instanceof Uint8Array) || extra.path !== 'weights.bin') wrong('the weights');
     return {
       async release() {},
       async run(feeds) {
         if (${slow}) await new Promise(r => setTimeout(r, ${slow}));
+        if (chip === 'webgpu' && '${trouble}' === 'hangs' && calls++) await new Promise(() => {}); // from its second window on
         const re = feeds.spec_real.data, im = feeds.spec_imag.data, size = re.length / 2;
         const outRe = new Float32Array(12 * size), outIm = new Float32Array(12 * size);
         for (const c of [0, 1]) { // parts: drums, bass, other, vocals, guitar, piano, two channels each
           outRe.set(re.subarray(0, size), (3 * 2 + c) * size); outIm.set(im.subarray(0, size), (3 * 2 + c) * size);
           outRe.set(re.subarray(size), (2 * 2 + c) * size); outIm.set(im.subarray(size), (2 * 2 + c) * size);
         }
+        if (chip === 'webgpu' && '${trouble}' === 'miscounts') outRe.fill(0);
         return { out_spec_real: { data: outRe }, out_spec_imag: { data: outIm }, out_wave: { data: new Float32Array(6 * feeds.audio.data.length) } };
       },
     };
@@ -114,11 +119,14 @@ const file = (base, name, text) => {
 export const served = path => files.get(path);
 
 // The script that puts them in place on a page: all of them, or some ({ ears: false }). song: what EARS is to know.
-export function standIns(base, { slow = 0, song = null, splitter = true, ears = !!song, speech = true } = {}) {
+// trouble: split on a graphics chip that goes wrong (see SPLITTER).
+export function standIns(base, { slow = 0, song = null, splitter = true, ears = !!song, speech = true, trouble = '' } = {}) {
   const small = name => file(base, name, `${name} is not used by the stand-ins`), out = [];
   if (splitter) {
     out.push(`window.__chordfolioPartsTest = ${JSON.stringify({
-      runtime: { main: file(base, `splitter-${slow}.mjs`, SPLITTER(slow)), glue: small('glue.mjs'), wasm: small('ort.wasm') },
+      runtime: { main: file(base, `splitter-${slow}${trouble}.mjs`, SPLITTER(slow, trouble)), glue: small('glue.mjs'), wasm: small('ort.wasm') },
+      backend: trouble ? 'webgpu' : 'wasm',
+      patience: [1500, 1500],
       model: { graph: file(base, 'graph.onnx', 'a graph\n'.repeat(500)), weights: file(base, 'weights.bin', 'a stand-in for the splitting model\n'.repeat(6000)) },
     })};`);
   }

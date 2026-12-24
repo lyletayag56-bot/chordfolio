@@ -166,7 +166,7 @@ The speech model is fetched once from huggingface.co and kept by the browser: ab
 graphics chip (WebGPU), 550 MB where it cannot, 250 to 760 MB for Whisper; the page says how much before it starts.
 On a computer without a graphics chip a four-minute song takes roughly five to ten minutes, splitting included. With
 one it should be a good deal quicker, but that has not been timed. Chordfolio checks that the graphics chip gives right
-answers before it trusts it, and uses the processor otherwise.
+answers, and soon enough, before it trusts it, and uses the processor otherwise.
 
 Reading a sound file for its chords works inside a Claude artifact too, with the simpler listening. Listening with the
 microphone and the words do not.
@@ -190,7 +190,8 @@ nothing in it is marked "nearly silent".
 
 **How long it takes.** On a computer with four cores and no graphics chip, a minute of song takes about a minute to
 split; phones and older computers take a few times as long. Where the browser can use the graphics chip (WebGPU) it
-does, after checking that the parts add up to the song again. The model runs in steps small enough for about 0.8 GB of
+does, after checking that the parts add up to the song again; a chip that gets it wrong, or takes too long over it,
+is left and the processor carries on. The model runs in steps small enough for about 0.8 GB of
 memory; the page says so if a device runs out. Without a graphics chip it uses several cores, but only on a page the
 browser keeps apart from other sites (cross-origin isolated). GitHub Pages cannot ask for that, so the offline copy
 (`sw.js`) asks for it on addresses with `?parts`, which is where the part player opens. On the first visit, before the

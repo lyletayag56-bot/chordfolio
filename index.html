@@ -5590,7 +5590,7 @@ function partsWorker() {
     let stage = 'load';
     try {
       const had = [0, 0, 0], got = (i, n) => { had[i] = n; tell({ type: 'loading', loaded: had[0] + had[1] + had[2] }); };
-      const [ort, graph, weights] = await Promise.all([
+      let [ort, graph, weights] = await Promise.all([
         startRuntime(m.runtime, m.cache, m.threads, n => got(0, n)),
         fileBytes(m.model.graph, m.cache, n => got(1, n)),
         fileBytes(m.model.weights, m.cache, n => got(2, n)),
@@ -5615,16 +5615,21 @@ function partsWorker() {
       let now = null, plain = m.backend === 'wasm';
       if (!plain) { try { now = await start(m.backend); } catch { plain = true; } }
       if (plain) now = await start('wasm');
-      // the graphics chip gave up, or got it wrong: carry on with the processor
-      const other = async () => {
-        await now.end().catch(() => {});
+      // the graphics chip gave up, got it wrong or is too slow to be of use: carry on with the processor
+      const other = async stuck => {
         plain = true;
         tell({ type: 'slower' });
+        // a runtime that is still waiting for the chip can do nothing else: that one is left, and another started
+        if (stuck) ort = await startRuntime(m.runtime, m.cache, m.threads); else await now.end().catch(() => {});
         now = await start('wasm');
         return now.run;
       };
+      let windows = 0;
       const run = async window => {
-        try { return await now.run(window); } catch (err) { if (plain) throw err; return (await other())(window); }
+        if (plain) return now.run(window);
+        let timer = 0, stuck = false;
+        const patience = new Promise((_, no) => { timer = setTimeout(() => { stuck = true; no(new Error('too slow')); }, m.patience[Math.min(windows++, 1)]); });
+        try { return await Promise.race([now.run(window), patience]); } catch { return (await other(stuck))(window); } finally { clearTimeout(timer); }
       };
       stage = 'split';
       tell({ type: 'ready', backend: plain ? 'wasm' : m.backend });
@@ -5645,10 +5650,12 @@ const stopped = () => Object.assign(new Error('stopped'), { code: 'stopped' });
 // left, right: the song at 44.1 kHz; they are handed over to the worker (and so left empty here). backend: 'webgpu' to
 // use the graphics chip, 'wasm' the processor. onProgress({ stage: 'model', loaded, total }) while the files are
 // fetched, ({ stage: 'prepare' }) while the model is readied, then ({ stage: 'parts', done, of }) window by window.
+// patience: how long, in thousandths of a second, a graphics chip may take over the first window (when it also gets
+// everything ready) and over each one after, before the processor takes its place.
 // Gives [{ name, data }], data an Int16Array with the left channel then the right. Fails with code 'model' when the
 // model cannot be loaded, 'split' when the splitting fails, 'stopped' when signal is aborted. The worker, and all the
 // memory it took, goes once it is done.
-function splitSong(left, right, { onProgress = () => {}, signal, backend = 'wasm', runtime = RUNTIME[backend], model = MODEL } = {}) {
+function splitSong(left, right, { onProgress = () => {}, signal, backend = 'wasm', runtime = RUNTIME[backend], model = MODEL, patience = [90000, 40000] } = {}) {
   if (signal && signal.aborted) return Promise.reject(stopped());
   const url = URL.createObjectURL(new Blob([SOURCE], { type: 'text/javascript' }));
   const worker = new Worker(url, { type: 'module' }), total = sizeOf([...Object.values(runtime), model.graph, model.weights]);
@@ -5662,20 +5669,21 @@ function splitSong(left, right, { onProgress = () => {}, signal, backend = 'wasm
     const abort = () => { end(); reject(stopped()); };
     if (signal) signal.addEventListener('abort', abort);
     const of = chunkPlan(left.length, GEOMETRY.segment, GEOMETRY.overlap).length;
+    let last = 0;
     worker.addEventListener('message', e => {
       const m = e.data;
       if (m.type === 'loading') onProgress({ stage: 'model', loaded: m.loaded, total });
       else if (m.type === 'preparing') onProgress({ stage: 'prepare' });
       else if (m.type === 'ready') onProgress({ stage: 'parts', done: 0, of, backend: m.backend });
-      else if (m.type === 'slower') onProgress({ stage: 'parts', done: 0, of, backend: 'wasm' });
-      else if (m.type === 'progress') onProgress({ stage: 'parts', done: m.done, of: m.of });
+      else if (m.type === 'slower') onProgress({ stage: 'parts', done: last, of, backend: 'wasm' });
+      else if (m.type === 'progress') { last = m.done; onProgress({ stage: 'parts', done: m.done, of: m.of }); }
       else if (m.type === 'parts') {
         end();
         resolve(GEOMETRY.parts.map((name, i) => ({ name, data: m.parts[i] })));
       } else if (m.type === 'failed') fail(m.message, m.stage === 'load' ? 'model' : 'split');
     });
     worker.addEventListener('error', e => fail(e.message || 'The splitter stopped.', 'model'));
-    worker.postMessage({ runtime, model, cache: CACHE, threads: threads(), backend, left, right, geometry: { ...GEOMETRY, parts: [...GEOMETRY.parts] } }, [left.buffer, right.buffer]);
+    worker.postMessage({ runtime, model, cache: CACHE, threads: threads(), backend, patience, left, right, geometry: { ...GEOMETRY, parts: [...GEOMETRY.parts] } }, [left.buffer, right.buffer]);
   });
 }
 
@@ -7858,7 +7866,10 @@ function wordsWorker() {
       revision: m.revision, dtype: m.dtype, device: m.device,
       progress_callback: p => { if (p.status === 'progress_total') self.postMessage({ type: 'loading', loaded: p.loaded, total: p.total }); },
     });
-    if (m.device === 'webgpu' && !(await sound(KNOWN[m.name]))) throw new Error('This graphics chip does not give the right answers.');
+    if (m.device !== 'webgpu') return;
+    // a chip that takes minutes over a few seconds of sound is no help either
+    const patience = new Promise(done => setTimeout(done, 90000, false));
+    if (!(await Promise.race([sound(KNOWN[m.name]), patience]))) throw new Error('This graphics chip does not give the right answers, or not soon enough.');
   }
 
   // One piece of singing: [{ text, start, end }] in seconds from its start; phrases rather than words from Whisper.
@@ -8698,11 +8709,11 @@ function faintParts(parts) {
 async function takeApart(name, { left, right }, { onProgress = () => {}, signal, more = {} } = {}) {
   const duration = left.length / RATE;
   // A test may stand in its own runtime and model (see test/smoke.mjs).
-  const stand = window.__chordfolioPartsTest || {}, backend = stand.runtime ? 'wasm' : (await graphics()) ? 'webgpu' : 'wasm';
+  const stand = window.__chordfolioPartsTest || {}, backend = stand.backend || ((await graphics()) ? 'webgpu' : 'wasm');
   keepAwake(true);
   let parts;
   try {
-    parts = await splitSong(left, right, { signal, backend, onProgress, ...(stand.runtime ? { runtime: stand.runtime } : {}), ...(stand.model ? { model: stand.model } : {}) });
+    parts = await splitSong(left, right, { signal, backend, onProgress, ...stand });
   } finally { keepAwake(false); }
   const meta = {
     id: 'split-' + Date.now().toString(36),

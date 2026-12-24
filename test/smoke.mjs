@@ -1094,6 +1094,22 @@ if (mine()) {
   await context.close();
 }
 if (mine()) {
+  const { context, page } = await open({}, standIns(base, { song: practiceSong, speech: false, trouble: 'hangs' }));
+  await context.route(/jsdelivr|huggingface/, r => r.abort());
+  for (const [what, trouble] of [['stops answering half way', 'hangs'], ['gives wrong answers', 'miscounts']]) {
+    step = `part player: a graphics chip that ${what}`;
+    await page.goto(base + '#songs');
+    await page.evaluate(standIns(base, { song: practiceSong, speech: false, trouble }));
+    await go(page, 'parts');
+    await page.setInputFiles('.pp-open [data-act=file]', practice);
+    await page.waitForSelector('.pp-player:not([hidden])', { timeout: 60000 });
+    assert.deepEqual(await page.$$eval('.pp-part', ls => ls.filter(l => l.querySelector('.pp-name small')).map(l => l.dataset.part)), ['drums', 'bass', 'guitar', 'piano'], 'the processor did the work');
+    await page.waitForFunction(() => /The tune runs from D4 to D5/.test(document.querySelector('.pp-fit')?.textContent || ''), null, { timeout: 60000 });
+    await page.click('.pp-open [data-act=close]');
+  }
+  await context.close();
+}
+if (mine()) {
   step = 'part player on a phone';
   const { context, page } = await open({ ...devices['iPhone 13'] }, standIns(base, { song: practiceSong, speech: false }));
   await context.route(/jsdelivr|huggingface/, r => r.abort());
