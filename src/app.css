@@ -355,6 +355,10 @@ body[data-route=play] .toast { bottom: 96px; }
 .hear-facts { font-size: 17px; }
 .hear-used b { color: var(--chord); margin-right: 6px; white-space: nowrap; }
 .hear-pv { max-height: 520px; overflow-y: auto; }
+.hear-fix { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
+.way { padding-left: 30px; display: flex; flex-direction: column; gap: 8px; margin-top: -6px; }
+.way[hidden] { display: none; }
+.way p { margin: 0; }
 .hear-terms { margin: 10px 0 14px; padding-left: 20px; }
 .hear-terms li { margin: 4px 0; }
 .wr { list-style: none; margin: 8px 0 0; padding: 0; max-height: 460px; overflow-y: auto; }
@@ -479,6 +483,31 @@ body[data-route=play] .toast { bottom: 96px; }
 .pp-keyname { font-weight: 700; }
 .pp-voice { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
 .pp-advice .btn { margin-left: 6px; }
+.pp-line { position: relative; flex: 1 1 200px; display: flex; }
+.pp-line .pp-seek { width: 100%; }
+.pp-loopmark { position: absolute; bottom: 0; height: 4px; border-radius: 2px; background: var(--chord); pointer-events: none; }
+.pp-ways { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin: 0 0 10px; }
+.pp-ways .check { min-height: 40px; }
+.btn.on { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.pp-savemix { align-items: center; margin: 14px 0 0; }
+/* the chart that moves along with a recording */
+.fw-now { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 4px 0 8px; }
+.fw-chord { font: 700 44px/1 var(--f-head); color: var(--chord); min-width: 2.2em; }
+.fw-next { font: 700 20px/1 var(--f-head); color: var(--muted); }
+.fw-beats { display: inline-flex; gap: 6px; margin-left: auto; align-self: center; }
+.fw-beats i { width: 11px; height: 11px; border-radius: 50%; background: var(--line-2); }
+.fw-beats i.on { background: var(--chord); }
+.fw-beats i.on:first-child { transform: scale(1.35); }
+.fw-lines { max-height: min(62vh, 640px); overflow-y: auto; border: 1px solid var(--line); border-radius: 14px; padding: 6px 14px 30vh; margin-bottom: 12px; scroll-padding-top: 40px; }
+.fw-part + .fw-part { margin-top: 14px; }
+.fw-head { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; color: var(--muted); }
+.fw-head .btn { min-height: 30px; padding: 0 10px; font-size: 13px; }
+.fw-head .btn[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.fw-part .chart { margin: 0; }
+.fw-part .sec { margin: 0; }
+.fw-part .ln { cursor: pointer; border-radius: 8px; padding: 2px 8px; margin: 0 -8px; }
+.fw-part .ln:hover { background: var(--soft); }
+.fw-part .ln.now { background: var(--sel); box-shadow: inset 3px 0 0 var(--chord); }
 .pp-list { list-style: none; margin: 0 0 8px; padding: 0; }
 .pp-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .pp-item.on b { color: var(--chord); }
@@ -487,6 +516,8 @@ body[data-route=play] .toast { bottom: 96px; }
 .parts-bar { position: fixed; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 55; display: flex; align-items: center; gap: 4px; max-width: min(420px, calc(100vw - 24px)); padding: 4px 14px 4px 4px; border-radius: 99px; background: #1d1916; color: #fff; box-shadow: var(--shadow); }
 .parts-bar[hidden] { display: none; }
 .pb-play { flex: none; width: 40px; height: 40px; border: 0; border-radius: 50%; background: var(--brand); color: #fff; font-size: 15px; cursor: pointer; }
+.pb-back { flex: none; min-height: 40px; padding: 0 8px; border: 0; border-radius: 99px; background: transparent; color: #fff; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.pb-back:hover { background: rgba(255, 255, 255, .14); }
 .pb-main { display: flex; flex-direction: column; min-width: 0; padding: 3px 6px; color: #fff; text-decoration: none; line-height: 1.25; }
 .pb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; font-size: 14px; }
 .pb-name small { font-weight: 400; opacity: .8; }

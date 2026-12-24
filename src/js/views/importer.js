@@ -29,7 +29,7 @@ export function mountImport(el, ctx) {
     <section class="card hear"></section>
     <section class="card parts-card" hidden>
       <h2 class="h2">Practise with a recording <span class="pp-tag">Experimental</span></h2>
-      <p>Split a recording into its parts (voice, drums, bass, guitar, piano and the rest), hear any of them alone or leave them out, and play it in a key that suits your voice. It runs on this device.</p>
+      <p>Split a recording into its parts (voice, drums, bass, guitar, piano and the rest), hear any of them alone or leave them out, slow it down, go over one part again and again with its chords moving along, and play it in a key that suits your voice. It runs on this device.</p>
       <p class="row-btns"><a class="btn" href="?parts#parts">Open the part player</a></p>
     </section>
 

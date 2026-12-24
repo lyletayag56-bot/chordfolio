@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeKeyShifter, SHIFT_FRAME, SHIFT_HOP } from '../src/js/keyshift.js';
+import { makeKeyShifter, makeMixer, drumHits, SHIFT_FRAME, SHIFT_HOP } from '../src/js/keyshift.js';
 
 const RATE = 44100;
 
@@ -119,4 +119,68 @@ test('starting again anywhere lines the sound up with the song', () => {
   sh.reset(20000);
   sh.render(over(left, left), 20000, 128, l, r, 1);
   for (let i = 0; i < 128; i++) assert.ok(Math.abs(l[i] - left[20000 + i]) < 1e-5);
+});
+
+// Parts as the player holds them: whole numbers, the left channel then the right.
+const part = (n, at) => { const d = new Int16Array(2 * n); for (let i = 0; i < n; i++) d[i] = d[n + i] = Math.round(32767 * at(i)); return d; };
+// The whole of a mix at one speed, left channel, in blocks of 128.
+function play(mixer, n, { speed = 1, ratio = 1, gains, from = 0 }) {
+  const N = Math.floor((n - from) / speed), out = new Float32Array(N), l = new Float32Array(128), r = new Float32Array(128);
+  mixer.place(from, speed);
+  for (let t = 0; t + 128 <= N; t += 128) { mixer.render(128, l, r, gains, gains, ratio, speed); out.set(l, t); }
+  return out;
+}
+const rms = (x, a, b) => { let s = 0; for (let i = a; i < b; i++) s += x[i] * x[i]; return Math.sqrt(s / (b - a)); };
+
+test('slower and faster, a note keeps its pitch and its strength, and can change key at the same time', () => {
+  const n = 3 * RATE, tone440 = part(n, i => 0.3 * Math.sin((2 * Math.PI * 440 * i) / RATE));
+  for (const [speed, semis] of [[0.5, 0], [0.75, 0], [1.25, 0], [0.7, 3], [1.1, -4]]) {
+    const ratio = Math.pow(2, semis / 12), mixer = makeMixer({ parts: [tone440], keyed: [true], length: n, hits: new Int32Array(1), rate: RATE });
+    const out = play(mixer, n, { speed, ratio, gains: [1] }), at = RATE;
+    assert.ok(Math.abs(peakNear(out, at, at + 16384, 440 * ratio, 20) - 440 * ratio) < 1, `${speed}, ${semis}`);
+    const levels = []; for (let t = RATE / 2; t + 2205 < out.length - RATE / 2; t += 2205) levels.push(rms(out, t, t + 2205));
+    assert.ok(Math.min(...levels) > 0.19 && Math.max(...levels) < 0.24, `${speed}, ${semis}: level ${Math.min(...levels)} to ${Math.max(...levels)}`);
+  }
+});
+
+// a drum every half second, from a quarter of a second in
+const HITS = Array.from({ length: 8 }, (_, i) => Math.round((0.25 + i * 0.5) * RATE));
+const drum = n => {
+  let seed = 1;
+  const noise = Float32Array.from({ length: 6000 }, (_, i) => { seed = (seed * 16807) % 2147483647; return 0.45 * (seed / 1073741823.5 - 1) * Math.exp(-i / 900); });
+  return part(n, i => { const k = HITS.findIndex(h => i >= h && i < h + 6000); return k < 0 ? 0 : noise[i - HITS[k]]; });
+};
+
+test('every drum hit is found, a few thousandths of a second ahead of it', () => {
+  const n = 4.5 * RATE, hits = drumHits(drum(n), RATE);
+  assert.equal(hits[0], 0);
+  assert.equal(hits.length, 1 + HITS.length);
+  HITS.forEach((h, i) => assert.ok(h - hits[i + 1] >= 0 && h - hits[i + 1] < 0.012 * RATE, `${hits[i + 1]} for ${h}`));
+  assert.deepEqual([...drumHits(new Int16Array(2 * RATE), RATE)], [0], 'silence');
+});
+
+test('drums at another speed: each hit as it was, at its new time', () => {
+  const n = 4.5 * RATE, d = drum(n), mixer = makeMixer({ parts: [d], keyed: [false], length: n, hits: drumHits(d, RATE), rate: RATE });
+  const plain = play(mixer, n, { gains: [1] });
+  for (const speed of [0.5, 0.8, 1.25]) {
+    const out = play(mixer, n, { speed, gains: [1] });
+    for (const h of HITS.slice(0, -1)) {
+      // the first hundredth of a second of the hit, to the sample
+      let best = 0, off = 0;
+      for (let k = -700; k <= 700; k++) { let s = 0; for (let i = 0; i < 441; i++) s += plain[h + i] * (out[Math.round(h / speed) + k + i] || 0); if (s > best) { best = s; off = k; } }
+      const own = rms(plain, h, h + 441) ** 2 * 441;
+      assert.ok(best > 0.95 * own, `${speed}: a hit at ${h} came out changed`);
+      assert.ok(Math.abs(off) < 0.013 * RATE, `${speed}: ${off} samples off`);
+    }
+  }
+});
+
+test('the parts are mixed at their volumes, and going to another place starts there', () => {
+  const n = 2 * RATE, a = part(n, i => 0.2 * Math.sin(i * 0.05)), b = part(n, () => 0.25), mixer = makeMixer({ parts: [a, b], keyed: [true, false], length: n, hits: new Int32Array(1), rate: RATE });
+  const out = play(mixer, n, { gains: [0.5, 2], from: 10000 });
+  let worst = 0;
+  for (let i = 0; i < 40000; i++) worst = Math.max(worst, Math.abs(out[i] - (0.1 * Math.sin((10000 + i) * 0.05) + 0.5)));
+  assert.ok(worst < 1e-3, `off by ${worst}`);
+  assert.equal(mixer.song, 10000 + Math.floor((n - 10000) / 128) * 128);
+  assert.ok(Math.max(...play(mixer, n, { gains: [0, 0] })) === 0, 'all muted: silence');
 });

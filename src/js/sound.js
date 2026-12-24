@@ -37,27 +37,29 @@ export function decimator(factor) {
   };
 }
 
-// The whole of a sound at another number of samples a second.
+// The whole of a sound at another number of samples a second, each new one worked out from the old ones around it
+// (a windowed sinc). (Also runs inside a worker, as text: see ears.js.)
 export function resample(samples, from, to) {
   if (from === to) return samples;
-  let x = samples;
-  if (to < from) {
-    const taps = 2 * Math.ceil((4 * from) / to) + 1;
-    const h = lowpass((0.9 * to) / from, taps);
-    const mid = (taps - 1) / 2;
-    x = new Float32Array(samples.length);
-    for (let n = 0; n < x.length; n++) {
-      let v = 0;
-      const lo = Math.max(0, mid - n), hi = Math.min(taps, samples.length - n + mid);
-      for (let i = lo; i < hi; i++) v += samples[n + i - mid] * h[i];
-      x[n] = v;
+  const step = from / to, cut = 0.92 * Math.min(1, 1 / step), reach = Math.ceil(10 / Math.min(1, 1 / step)), turns = 128;
+  // the filter, at 128 places between two samples
+  const table = Array.from({ length: turns + 1 }, (_, p) => {
+    const h = new Float32Array(2 * reach), off = p / turns;
+    let sum = 0;
+    for (let i = 0; i < h.length; i++) {
+      const t = i - reach + 1 - off, u = t / reach, a = Math.PI * cut * t;
+      h[i] = Math.abs(u) >= 1 ? 0 : (a === 0 ? 1 : Math.sin(a) / a) * (0.5 + 0.5 * Math.cos(Math.PI * u));
+      sum += h[i];
     }
-  }
-  const out = new Float32Array(Math.floor((samples.length * to) / from));
-  const step = from / to;
+    for (let i = 0; i < h.length; i++) h[i] /= sum;
+    return h;
+  });
+  const n = samples.length, out = new Float32Array(Math.floor((n * to) / from));
   for (let o = 0; o < out.length; o++) {
-    const at = o * step, i = Math.floor(at), f = at - i;
-    out[o] = x[i] * (1 - f) + (i + 1 < x.length ? x[i + 1] : x[i]) * f;
+    const at = o * step, base = Math.floor(at), h = table[Math.round((at - base) * turns)], first = base - reach + 1;
+    let v = 0;
+    for (let i = Math.max(0, -first), last = Math.min(h.length, n - first); i < last; i++) v += samples[first + i] * h[i];
+    out[o] = v;
   }
   return out;
 }

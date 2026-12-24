@@ -1,4 +1,5 @@
-// Hearing the chords in a recording. All of it runs on the device, on the sound itself:
+// Hearing the chords in a recording without any help: the way it is done where the networks of ears.js cannot be had,
+// and the chord shown while listening. All of it runs on the device, on the sound itself:
 //   1. find the beat, from where the sound gets suddenly louder
 //   2. measure how strongly each of the twelve notes sounds during each beat (allowing for a recording that
 //      is tuned a little sharp or flat)
@@ -8,6 +9,7 @@
 // It gets most of a plainly played song right. It misses quick changes and richer chords, and a busy mix can
 // fool it, so its answer is a draft to correct by ear.
 import { keyName, keySpelling, mod12 } from './music.js';
+import { makeComplexFft } from './parts.js';
 
 const RATE = 11025; // sound is brought down to about this many samples a second: enough for the notes chords use
 const LOW = 36; // C2, as a MIDI note number
@@ -202,6 +204,34 @@ function beatsOf(env, per, period) {
 
 // --- the notes ----------------------------------------------------------------------------
 
+// How far from standard pitch a recording is, in semitones from -0.5 to 0.5, from where its clearest notes fall. (Also
+// runs inside a worker, as text: see ears.js.)
+export function tuningIn(x, rate) {
+  const n = 2 ** Math.round(Math.log2(rate * 0.37)), half = n >> 1, fft = makeComplexFft(n), binHz = rate / n;
+  const win = Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
+  const re = new Float64Array(n), im = new Float64Array(n), mags = new Float64Array(half);
+  const places = Math.min(240, Math.max(0, Math.floor((4 * (x.length - n)) / n) + 1)), step = places > 1 ? (x.length - n) / (places - 1) : 0;
+  const lo = Math.ceil(150 / binHz), hi = Math.min(half - 2, Math.floor(1200 / binHz));
+  let sx = 0, sy = 0;
+  for (let p = 0; p < places; p++) {
+    const at = Math.floor(p * step);
+    for (let i = 0; i < n; i++) re[i] = x[at + i] * win[i];
+    im.fill(0);
+    fft(re, im, false);
+    let max = 0;
+    for (let k = 1; k < half; k++) { mags[k] = Math.hypot(re[k], im[k]); if (mags[k] > max) max = mags[k]; }
+    for (let k = lo; k <= hi; k++) {
+      const m = mags[k];
+      if (m < 0.15 * max || m <= mags[k - 1] || m < mags[k + 1]) continue;
+      const a = Math.log(mags[k - 1] + 1e-12), b = Math.log(m + 1e-12), c = Math.log(mags[k + 1] + 1e-12);
+      const off = 2 * Math.PI * 12 * Math.log2(((k + (0.5 * (a - c)) / (a - 2 * b + c)) * binHz) / 440);
+      sx += m * Math.cos(off);
+      sy += m * Math.sin(off);
+    }
+  }
+  return sx || sy ? Math.atan2(sy, sx) / (2 * Math.PI) : 0;
+}
+
 // How strongly each semitone from LOW to HIGH sounds, about ten times a second.
 async function semitones(x, rate, progress) {
   const n = pow2Near(rate * 0.37);
@@ -211,29 +241,10 @@ async function semitones(x, rate, progress) {
   const re = new Float64Array(n), im = new Float64Array(n);
   const frames = Math.max(0, Math.floor((x.length - n) / hop) + 1);
   const half = n / 2;
-  const mags = new Float32Array(half);
   const binHz = rate / n;
 
-  // 1. how far from standard pitch the recording is, from where its clearest notes fall
-  let sx = 0, sy = 0;
-  const stride = Math.max(1, Math.floor(frames / 200));
-  const kLo = Math.ceil(150 / binHz), kHi = Math.min(half - 2, Math.floor(1200 / binHz));
-  for (let t = 0; t < frames; t += stride) {
-    const at = t * hop;
-    for (let i = 0; i < n; i++) re[i] = x[at + i] * win[i];
-    fft(re, im);
-    let max = 0;
-    for (let k = 1; k < half; k++) { mags[k] = Math.hypot(re[k], im[k]); if (mags[k] > max) max = mags[k]; }
-    for (let k = kLo; k <= kHi; k++) {
-      const m = mags[k];
-      if (m < 0.15 * max || m <= mags[k - 1] || m < mags[k + 1]) continue;
-      const a = Math.log(mags[k - 1] + 1e-12), b = Math.log(m + 1e-12), c = Math.log(mags[k + 1] + 1e-12);
-      const f = (k + (0.5 * (a - c)) / (a - 2 * b + c)) * binHz;
-      const off = 2 * Math.PI * (12 * Math.log2(f / 440));
-      sx += m * Math.cos(off); sy += m * Math.sin(off);
-    }
-  }
-  const tuning = sx || sy ? Math.atan2(sy, sx) / (2 * Math.PI) : 0; // in semitones, -0.5 to 0.5
+  // 1. how far from standard pitch the recording is
+  const tuning = tuningIn(x, rate);
 
   // 2. which parts of the spectrum belong to which semitone
   const notes = HIGH - LOW;

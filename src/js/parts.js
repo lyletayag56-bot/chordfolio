@@ -6,16 +6,21 @@
 // turned into a spectrogram the way Demucs takes it, the model gives every part as a spectrogram and as sound,
 // and the windows are faded into each other again. This follows Demucs's own apply_model and HTDemucs._spec.
 import { inArtifact } from './platform.js';
+import { fileBytes, startRuntime, runtimeFiles, sizeOf, RUNTIME, CACHE, threads } from './runtime.js';
 
-const RUNTIME = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/ort.wasm.min.mjs';
-// htdemucs_6s exported to ONNX by the Unblend project, at a fixed revision, checked by its hash before use.
-const MODEL = {
-  url: 'https://huggingface.co/Ryan5453/unblend/resolve/30b749fd691312b1e4b3f8fe79df0b51cde836cd/htdemucs_6s_fp16.onnx',
-  bytes: 55845005,
-  sha256: '8cde625ece6fddb022a1a021cc1f2bef65a16711c20710e0e96e317f38fe994c',
-};
-const CACHE = 'chordfolio models';
-export const MODEL_SIZE = 'about 56 MB';
+// htdemucs_6s exported to ONNX by the Unblend project, at a fixed revision, checked by its hash before use. Its largest
+// steps ask for more memory at once than phones give, so it is run by a graph of our own (tools/parts_graph.py), which
+// does the same sums a block at a time and reads the weights out of the published file.
+const near = name => (typeof location === 'undefined' ? name : new URL(name, location.href.split(/[?#]/)[0]).href);
+export const MODEL = Object.freeze({
+  graph: { url: near('models/parts.onnx'), bytes: 708205, sha256: '28645fb4f7d790ad840b5235d985d0fcaa1c67acb283bc55b0ea83bc0493c362' },
+  weights: {
+    url: 'https://huggingface.co/Ryan5453/unblend/resolve/30b749fd691312b1e4b3f8fe79df0b51cde836cd/htdemucs_6s_fp16.onnx',
+    bytes: 55845005,
+    sha256: '8cde625ece6fddb022a1a021cc1f2bef65a16711c20710e0e96e317f38fe994c',
+  },
+});
+export const splitFiles = backend => [...runtimeFiles(backend), MODEL.graph, MODEL.weights];
 export const RATE = 44100;
 // The window the model was traced for, how its sound is cut up, and the parts it gives, in its order.
 export const GEOMETRY = Object.freeze({
@@ -168,7 +173,10 @@ export function chunkPlan(length, segment, overlap) {
 // Splits a track (two Float32Arrays at 44.1 kHz) with the model behind run(), which takes { real, imag, sound } for
 // one window and gives { real, imag, wave }: every part's spectrogram and sound, one part after another. The track
 // is first scaled the way the model was trained. Gives an Int16Array for each part, the left channel then the right.
-export async function separateTrack(run, left, right, geometry, onProgress = () => {}) {
+// check(likeness), when given, is told how well the parts of the first loud window add up to the song again (the
+// share of it, 0 to 1, that is there): a graphics chip that miscounts shows itself so. When it answers with another
+// way to run the model, that window is done again with it, and all the others.
+export async function separateTrack(run, left, right, geometry, onProgress = () => {}, check = null) {
   const { segment, nfft, hop, overlap } = geometry, count = geometry.parts.length, length = left.length;
   const dsp = demucsDsp(segment, nfft, hop);
   const plan = chunkPlan(length, segment, overlap);
@@ -200,7 +208,21 @@ export async function separateTrack(run, left, right, geometry, onProgress = () 
       sound[segment + i] = inside ? (right[t] - mean) / scale : 0;
     }
     dsp.stft(sound, specRe, specIm);
-    const got = await run({ real: specRe, imag: specIm, sound });
+    let got = await run({ real: specRe, imag: specIm, sound });
+    if (check) {
+      let all = 0, off = 0;
+      const sum = new Float32Array(2 * segment);
+      for (let p = 0; p < count; p++) {
+        dsp.istft(got.real, got.imag, p * partSpec, one);
+        for (let i = 0; i < 2 * segment; i++) sum[i] += one[i] + got.wave[p * 2 * segment + i];
+      }
+      for (let i = 0; i < 2 * segment; i++) { all += sound[i] * sound[i]; off += (sound[i] - sum[i]) ** 2; }
+      if (all > 0.02 * 2 * segment) { // loud enough to tell
+        const other = await check(Math.max(0, 1 - off / all) || 0);
+        check = null;
+        if (other) { run = other; got = await run({ real: specRe, imag: specIm, sound }); }
+      }
+    }
     for (let p = 0; p < count; p++) {
       dsp.istft(got.real, got.imag, p * partSpec, one);
       const a = acc[p], w0 = p * 2 * segment;
@@ -233,90 +255,75 @@ export async function separateTrack(run, left, right, geometry, onProgress = () 
   return out;
 }
 
-// The model's bytes: from the browser's cache when they are there and whole, else fetched (reporting progress) and
-// kept. Either way they are checked against the expected size and hash.
-export async function modelBytes(model, cacheName, onLoading) {
-  const whole = async bytes => {
-    if (bytes.length !== model.bytes) return false;
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') === model.sha256;
-  };
-  let cache = null;
-  try { cache = await caches.open(cacheName); } catch { cache = null; }
-  if (cache) {
-    const hit = await cache.match(model.url).catch(() => null);
-    if (hit) {
-      const bytes = new Uint8Array(await hit.arrayBuffer());
-      if (await whole(bytes)) return bytes;
-      await cache.delete(model.url).catch(() => {});
-    }
-  }
-  const res = await fetch(model.url);
-  if (!res.ok) throw new Error(`The model could not be fetched (HTTP ${res.status}).`);
-  const bytes = new Uint8Array(model.bytes);
-  const reader = res.body.getReader();
-  let got = 0, told = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (got + value.length > bytes.length) throw new Error('The model is not the size it should be.');
-    bytes.set(value, got);
-    got += value.length;
-    if (got - told >= 1 << 18 || got === bytes.length) { told = got; onLoading(got, bytes.length); } // every 256 KB
-  }
-  if (got !== bytes.length || !(await whole(bytes))) throw new Error('The model did not arrive whole.');
-  if (cache) await cache.put(model.url, new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } })).catch(() => {});
-  return bytes;
-}
-
 // The worker's own code: loads the runtime and the model, then splits the track it is sent.
 function partsWorker() {
-  let ort = null, session = null;
   self.onmessage = async e => {
-    const m = e.data;
+    const m = e.data, tell = message => self.postMessage(message);
+    let stage = 'load';
     try {
-      if (m.type === 'load') {
-        ort = await import(m.runtime);
-        ort.env.wasm.wasmPaths = m.runtime.slice(0, m.runtime.lastIndexOf('/') + 1);
-        ort.env.wasm.numThreads = m.threads;
-        ort.env.logLevel = 'error';
-        const bytes = await modelBytes(m.model, m.cache, (loaded, total) => self.postMessage({ type: 'loading', loaded, total }));
-        self.postMessage({ type: 'preparing' });
-        session = await ort.InferenceSession.create(bytes, { executionProviders: [m.backend], graphOptimizationLevel: 'all' });
-        self.postMessage({ type: 'ready' });
-      } else if (m.type === 'split') {
-        const g = m.geometry, bins = g.nfft >> 1, frames = Math.ceil(g.segment / g.hop);
+      const had = [0, 0, 0], got = (i, n) => { had[i] = n; tell({ type: 'loading', loaded: had[0] + had[1] + had[2] }); };
+      const [ort, graph, weights] = await Promise.all([
+        startRuntime(m.runtime, m.cache, m.threads, n => got(0, n)),
+        fileBytes(m.model.graph, m.cache, n => got(1, n)),
+        fileBytes(m.model.weights, m.cache, n => got(2, n)),
+      ]);
+      tell({ type: 'preparing' });
+      const g = m.geometry, bins = g.nfft >> 1, frames = Math.ceil(g.segment / g.hop);
+      const start = async backend => {
+        const session = await ort.InferenceSession.create(graph, {
+          executionProviders: [backend], graphOptimizationLevel: 'all',
+          externalData: [{ path: m.model.weights.url.split('/').pop(), data: weights }],
+        });
         const run = async ({ real, imag, sound }) => {
-          const got = await session.run({
+          const out = await session.run({
             spec_real: new ort.Tensor('float32', real, [1, 2, bins, frames]),
             spec_imag: new ort.Tensor('float32', imag, [1, 2, bins, frames]),
             audio: new ort.Tensor('float32', sound, [1, 2, g.segment]),
           });
-          return { real: got.out_spec_real.data, imag: got.out_spec_imag.data, wave: got.out_wave.data };
+          return { real: out.out_spec_real.data, imag: out.out_spec_imag.data, wave: out.out_wave.data };
         };
-        const parts = await separateTrack(run, m.left, m.right, g, (done, of) => self.postMessage({ type: 'progress', done, of }));
-        self.postMessage({ type: 'parts', parts }, parts.map(p => p.buffer));
-      }
+        return { run, end: () => session.release() };
+      };
+      let now = null, plain = m.backend === 'wasm';
+      if (!plain) { try { now = await start(m.backend); } catch { plain = true; } }
+      if (plain) now = await start('wasm');
+      // the graphics chip gave up, or got it wrong: carry on with the processor
+      const other = async () => {
+        await now.end().catch(() => {});
+        plain = true;
+        tell({ type: 'slower' });
+        now = await start('wasm');
+        return now.run;
+      };
+      const run = async window => {
+        try { return await now.run(window); } catch (err) { if (plain) throw err; return (await other())(window); }
+      };
+      stage = 'split';
+      tell({ type: 'ready', backend: plain ? 'wasm' : m.backend });
+      const parts = await separateTrack(run, m.left, m.right, g, (done, of) => tell({ type: 'progress', done, of }),
+        plain ? null : async likeness => (plain || likeness > 0.8 ? null : other()));
+      self.postMessage({ type: 'parts', parts, backend: plain ? 'wasm' : m.backend }, parts.map(p => p.buffer));
     } catch (err) {
-      self.postMessage({ type: 'failed', stage: m.type, message: String((err && err.message) || err) });
+      tell({ type: 'failed', stage, message: String((err && err.message) || err) });
     }
   };
 }
 
-const SOURCE = [makeComplexFft, demucsDsp, splitWeight, chunkPlan, separateTrack, modelBytes, partsWorker]
+const SOURCE = [makeComplexFft, demucsDsp, splitWeight, chunkPlan, separateTrack, fileBytes, startRuntime, partsWorker]
   .map(String).join('\n\n') + '\npartsWorker();\n';
 
 const stopped = () => Object.assign(new Error('stopped'), { code: 'stopped' });
 
-// left, right: the song at 44.1 kHz; they are handed over to the worker (and so left empty here).
-// onProgress({ stage: 'model', loaded, total }) while the model is fetched, ({ stage: 'prepare' }) while it is
-// readied, then ({ stage: 'parts', done, of }) window by window. Gives [{ name, data }], data an Int16Array with
-// the left channel then the right. Fails with code 'model' when the model cannot be loaded, 'split' when the
-// splitting fails, 'stopped' when signal is aborted. The worker, and all the memory it took, goes once it is done.
-export function splitSong(left, right, { onProgress = () => {}, signal, threads = 1, backend = 'wasm', runtime = RUNTIME, model = MODEL } = {}) {
+// left, right: the song at 44.1 kHz; they are handed over to the worker (and so left empty here). backend: 'webgpu' to
+// use the graphics chip, 'wasm' the processor. onProgress({ stage: 'model', loaded, total }) while the files are
+// fetched, ({ stage: 'prepare' }) while the model is readied, then ({ stage: 'parts', done, of }) window by window.
+// Gives [{ name, data }], data an Int16Array with the left channel then the right. Fails with code 'model' when the
+// model cannot be loaded, 'split' when the splitting fails, 'stopped' when signal is aborted. The worker, and all the
+// memory it took, goes once it is done.
+export function splitSong(left, right, { onProgress = () => {}, signal, backend = 'wasm', runtime = RUNTIME[backend], model = MODEL } = {}) {
   if (signal && signal.aborted) return Promise.reject(stopped());
   const url = URL.createObjectURL(new Blob([SOURCE], { type: 'text/javascript' }));
-  const worker = new Worker(url, { type: 'module' });
+  const worker = new Worker(url, { type: 'module' }), total = sizeOf([...Object.values(runtime), model.graph, model.weights]);
   return new Promise((resolve, reject) => {
     const end = () => {
       worker.terminate();
@@ -326,22 +333,21 @@ export function splitSong(left, right, { onProgress = () => {}, signal, threads 
     const fail = (message, code) => { end(); reject(Object.assign(new Error(message), { code })); };
     const abort = () => { end(); reject(stopped()); };
     if (signal) signal.addEventListener('abort', abort);
+    const of = chunkPlan(left.length, GEOMETRY.segment, GEOMETRY.overlap).length;
     worker.addEventListener('message', e => {
       const m = e.data;
-      if (m.type === 'loading') onProgress({ stage: 'model', loaded: m.loaded, total: m.total });
+      if (m.type === 'loading') onProgress({ stage: 'model', loaded: m.loaded, total });
       else if (m.type === 'preparing') onProgress({ stage: 'prepare' });
-      else if (m.type === 'ready') {
-        const of = chunkPlan(left.length, GEOMETRY.segment, GEOMETRY.overlap).length;
-        onProgress({ stage: 'parts', done: 0, of });
-        worker.postMessage({ type: 'split', left, right, geometry: { ...GEOMETRY, parts: [...GEOMETRY.parts] } }, [left.buffer, right.buffer]);
-      } else if (m.type === 'progress') onProgress({ stage: 'parts', done: m.done, of: m.of });
+      else if (m.type === 'ready') onProgress({ stage: 'parts', done: 0, of, backend: m.backend });
+      else if (m.type === 'slower') onProgress({ stage: 'parts', done: 0, of, backend: 'wasm' });
+      else if (m.type === 'progress') onProgress({ stage: 'parts', done: m.done, of: m.of });
       else if (m.type === 'parts') {
         end();
         resolve(GEOMETRY.parts.map((name, i) => ({ name, data: m.parts[i] })));
       } else if (m.type === 'failed') fail(m.message, m.stage === 'load' ? 'model' : 'split');
     });
     worker.addEventListener('error', e => fail(e.message || 'The splitter stopped.', 'model'));
-    worker.postMessage({ type: 'load', runtime, model, cache: CACHE, threads, backend });
+    worker.postMessage({ runtime, model, cache: CACHE, threads: threads(), backend, left, right, geometry: { ...GEOMETRY, parts: [...GEOMETRY.parts] } }, [left.buffer, right.buffer]);
   });
 }
 

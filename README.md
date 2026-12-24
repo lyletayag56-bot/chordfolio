@@ -33,12 +33,14 @@ set lists for services, rehearsals and gigs.
   Pasting a chord sheet and opening ChordPro or text files (`.cho`, `.chordpro`, `.crd`, `.pro`, `.txt`) work
   everywhere. A sheet that names a capo ("Capo: 2nd fret") is read as the shapes played with it.
 - **Chords from a recording.** For a song that is on no chord site: choose a sound file, or let Chordfolio listen
-  while the song plays, and it writes down the beat, the key and the chords. It can then listen for the words
-  and put the chords on them. See "Chords from a recording" below for how well this works.
+  while the song plays, and it writes down the beat, the key and the chords. It can then listen for the words, or
+  take words you already have and find where they are sung, and set them out in verses and choruses with each chord
+  at its syllable. See "Chords from a recording" below for how well this works.
 - **Part player (experimental).** Open a recording and Chordfolio splits it, on the device, into the voice,
-  drums, bass, guitar, piano and everything else. Hear any part alone, leave parts out or turn them down, save a
-  part as a WAV file, and play the song in another key at the same speed. Say what voice you have, or the lowest
-  and highest notes you sing, and it suggests the key. See "The part player" below.
+  drums, bass, guitar, piano and everything else. Hear any part alone, leave parts out or turn them down, play the
+  song in another key, slower or faster, and one part of it over and over, with a click and a count-in on its own
+  beat and its chords and words moving along. Save a part, or the mix as you hear it, as a WAV file. Say what voice
+  you have, or the lowest and highest notes you sing, and it suggests the key. See "The part player" below.
 - **Shared library.** On the website version, several devices can keep one library: your own phone and
   computer, or a whole band. Start one in Settings with a name and a password, then join it from the other
   devices with the same two. A song added, changed or removed on one device shows on the others within a second
@@ -110,63 +112,112 @@ tab, pick that tab, and keep "Also share tab audio" switched on. Up to ten minut
 A pasted YouTube link is answered with these steps and not with a download. A web page cannot fetch the sound
 behind such a link, and YouTube's terms do not allow downloading; Chordfolio does not try to.
 
-The listening is done on the device (`src/js/hear.js`); the recording is not sent anywhere. It finds the beat,
-measures how strongly each of the twelve notes sounds during each beat, and picks the run of major and minor
-chords that fits best, then works out the bars and the key and listens for sevenths. The result is a chart of
-bars, a stroke to a beat, with each chord where it changes:
+The listening is done on the device; the recording is not sent anywhere. Three small neural networks do it
+(`src/js/ears.js`): one hears the beat and where the bars start (Beat This!), one the chords (ChordNet, from
+ChordMini), one the key (S-KEY by Deezer). They come with the page (`models/`, 11 MB) and run on ONNX Runtime Web,
+which is fetched once from jsdelivr.net (15 MB); the browser keeps both, so it works with no connection from then on.
+The chords are read off the beats so that they change where bars and beats begin, and a chord whose third or fifth
+holds the bass is written with it, as in G/B. The result is a chart of bars, a stroke to a beat, with each chord where
+it changes:
 
     |[G]/ / / / |/ / / / |[C]/ / [D]/ / |[G]/ / / / |
 
-**How right it is.** Marked against recordings whose chords are known: on ten clips of plainly strummed guitar
-(rock and singer-songwriter playing from the GuitarSet collection) it named the right chord 88% of the time and
-found the tempo on eight of ten. On ten clips of jazz comping, with richer and rootless chords, it was right
-under half the time. On the made-up band the tests use it is right throughout. It has not been marked against
-full band recordings with singing, which are harder than a single guitar. Expect to correct quick changes, and
-chords richer than major, minor and sevenths; slash chords, sus and diminished chords are not heard at all.
+Where the beat is counted at half or twice the pace you feel it, **½×** and **2×** set it right, and the chords are
+read again on the new beats. **Plain chords only** writes majors and minors and leaves the rest of each name out.
+With no connection the first time, an older and simpler listening (`src/js/hear.js`) does the work and says so.
 
-**The words.** **Hear the words too** runs a speech model (Whisper, base size, through Transformers.js) on the
-device. The model is fetched once from jsdelivr.net and huggingface.co, about 80 MB, and kept by the browser;
-after that a song takes a few minutes. You say what language the song is in. Sung words over a band come out
-rough, with wrong and missing words, and the model can only say when a phrase starts and ends, so chords are
-placed on words by estimate. Lines it makes up over music with no singing ("Thank you.", "[MUSIC PLAYING]")
-are left out where they can be told. Treat the result as a first draft for the editor.
+**How right it is.** Marked against recordings whose chords and beats were written down by hand, none of them in this
+repository. "Before" is the simpler listening.
 
-Reading a sound file for its chords works inside a Claude artifact too. Listening and the words do not.
+| | Now | Before |
+| --- | --- | --- |
+| Right chord, major or minor, 23 pop songs with full band and singing | 83% of the time | 65% |
+| Right chord with its seventh, the same songs | 68% | 47% |
+| Right chord, strummed guitar alone (rock, singer-songwriter) | 90% and 95% | 81% and 91% |
+| Beats found, 117 half-minute clips of all kinds of music | 90% | 74% |
+| First beat of the bar found, the same clips | 83% | 47% |
+| Right key, 106 clips | 69% | about 50%, told from the chords |
+
+The networks may have been taught on some of those 23 pop songs, so take 83% as the better end; the 117 clips were
+held out. It is not better at everything: on funk guitar alone it is right 25% of the time, where the simpler listening
+managed 46%, and bossa nova with its rootless chords comes out at 57%. When it writes a chord over another bass note it
+is right about seven times in ten. Expect to correct quick changes and richer chords.
+
+**The words.** **Add the words** asks how. The voice is first taken out of the music with the splitter of the part
+player, which is slower but leaves far fewer words wrong, and the song then opens in the part player at once.
+
+- **Listen for them.** A speech model (`src/js/words.js`) hears the singing, piece by piece between the pauses. For
+  English, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Greek, Arabic, Vietnamese, Chinese, Japanese and
+  Korean it is Cohere Transcribe 2 Nano; for other languages, Tagalog among them, it is Whisper (the large turbo model
+  where there is a graphics chip, else the small one). On 20 English songs with a full band, whose words were checked
+  by hand, 24 words in 100 were wrong, missing or made up. The Whisper base model used before got more words wrong than
+  there were words (147 in 100, most of them made up over music). Three Spanish songs gave 28 in 100. Whisper in other
+  languages has not been marked on singing. Read the words against the song before you use them.
+- **I have the words.** Paste them, or a chord sheet, or take them from one of your songs. They are found in the
+  singing (`src/js/lineup.js`), so nothing is misheard and the chords land on the right syllables. Nine words in ten
+  are placed within 0.3 seconds of where they are sung. A chorus that comes back needs writing only once.
+
+Lines are broken where the singer rests, and words that come back are taken for the chorus.
+
+The speech model is fetched once from huggingface.co and kept by the browser: about 375 MB where the page can use a
+graphics chip (WebGPU), 550 MB where it cannot, 250 to 570 MB for Whisper; the page says how much before it starts.
+On a computer without a graphics chip a four-minute song takes roughly five to ten minutes, splitting included. With
+one it should be a good deal quicker, but that has not been timed. Chordfolio checks that the graphics chip gives right
+answers before it trusts it, and uses the processor otherwise.
+
+Reading a sound file for its chords works inside a Claude artifact too, with the simpler listening. Listening with the
+microphone and the words do not.
 
 ## The part player
 
 On the Import screen, **Open the part player**, then **Choose a recording** (an MP3, M4A, WAV, OGG or FLAC file,
-or a video file with sound; up to ten minutes are split).
+or a video file with sound; up to ten minutes are split). Or press **Practise with it** under a recording whose
+chords have just been heard.
 
-**How it splits.** The splitting is done by HTDemucs, the six-part version of Demucs (MIT licence), a model trained
-to take songs apart, run by ONNX Runtime Web on the device (`src/js/parts.js`). The model, about 56 MB, is fetched
+**How it splits.** The splitting is done by HTDemucs, the six-part version of Demucs, a model from Meta trained to
+take songs apart, run by ONNX Runtime Web on the device (`src/js/parts.js`). The model, about 56 MB, is fetched
 the first time from huggingface.co (a converted copy, pinned to one revision and checked against its SHA-256),
-and the runtime from jsdelivr.net; the browser keeps both. The recording itself goes nowhere.
+and the runtime from jsdelivr.net; the browser keeps both, so splitting works offline after that. The recording
+itself goes nowhere.
 
 **What to expect.** The voice, drums and bass come apart well. There is one guitar part with every guitar in it:
 the model does not tell lead guitar from rhythm guitar. The piano part is the weakest, and "everything else"
 holds what is left (strings, organ, synths). A part can keep faint traces of the others, and a part with next to
 nothing in it is marked "nearly silent".
 
-**How long it takes.** On a computer with four cores, a minute of song takes a little over a minute to split;
-phones and older computers take a few times as long. While it works the page needs about 1.2 GB of memory, which
-some phones do not have: the page says so if it runs out. Splitting uses several cores only on a page the browser
-keeps apart from other sites (cross-origin isolated). GitHub Pages cannot ask for that, so the offline copy
-(`sw.js`) asks for it on the address that ends in `?parts`, which is where the part player opens. On the first
-visit, before the offline copy is in place, it splits on one core.
+**How long it takes.** On a computer with four cores and no graphics chip, a minute of song takes about a minute to
+split; phones and older computers take a few times as long. Where the browser can use the graphics chip (WebGPU) it
+does, after checking that the parts add up to the song again. The model runs in steps small enough for about 0.8 GB of
+memory; the page says so if a device runs out. Without a graphics chip it uses several cores, but only on a page the
+browser keeps apart from other sites (cross-origin isolated). GitHub Pages cannot ask for that, so the offline copy
+(`sw.js`) asks for it on addresses with `?parts`, which is where the part player opens. On the first visit, before the
+offline copy is in place, it splits on one core.
 
 **Keeping them.** A split song is kept in the browser, about 64 MB a minute, so the same song is never split
 twice; **Kept on this device** lists them, to open again or delete.
 
-**Another key.** The key changer (`src/js/keyshift.js`) moves every part except the drums up or down by
-semitones while the song plays, at the same speed; the drums have no key and keep their own sound. A change of
-up to about three semitones sounds natural; bigger changes sound more processed but are fine for practice.
+**Practising.** The player (`src/js/keyshift.js`) mixes the parts live:
+
+- **Speed**, from half to one and a quarter, with the pitch unchanged. Drum hits are played as they are, at their new
+  times.
+- **Loop.** Press **Loop** by a verse or chorus in the chart to go over its bars again and again, or **Loop from here…**
+  while it plays, and again where it should end.
+- **Click on the beat** and **Count in** follow the beat of the recording itself, at whatever speed it plays.
+- **Follow along** shows the chords, with the words once they are added, moving with the song, in the key it plays in:
+  the chord sounding now, the next one, and where in the bar it is. Press a line to play from there. **½×** and **2×**
+  set the beat right when it is counted at the wrong pace.
+- **Space** plays and pauses and the **left arrow** goes back five seconds, so a pedal that sends those keys works too.
+- **Save this mix** makes a WAV file of what you hear: the volumes, the key, the speed, and the loop if one is set. A
+  song without its voice, two semitones down, is a backing track.
+
+**Another key.** The key changer moves every part except the drums up or down by semitones while the song plays; the
+drums have no key and keep their own sound. A change of up to about three semitones sounds natural; bigger changes
+sound more processed but are fine for practice.
 
 **Fit it to your voice.** Chordfolio listens to the voice part for how high and low the tune goes
-(`src/js/voice.js`), and to the other parts for the key (the same listening as "Chords from a recording"). Choose
-your voice, or the lowest and highest notes you sing comfortably, and it suggests the smallest key change that
-brings the tune into your range, singing an octave lower or higher where that fits better. Your range is
-remembered on the device.
+(`src/js/voice.js`). Choose your voice, or the lowest and highest notes you sing comfortably, and it suggests the
+smallest key change that brings the tune into your range, singing an octave lower or higher where that fits better.
+Your range is remembered on the device.
 
 The part player needs the website: it does not run inside a Claude artifact.
 
@@ -177,16 +228,20 @@ The part player needs the website: it does not run inside a Claude artifact.
 - `src/js/` holds the code as ES modules: `music.js` (keys, chords, transposing), `chordpro.js` (reading and
   writing ChordPro and chords-over-words text), `importtext.js`, `webimport.js` (reading search and song pages),
   `relay.js` (fetching them), `share.js`, `sync.js`, `vault.js` and `schnorr.js` (the shared library: joining,
-  keeping in step, encrypting, signing), `hear.js`, `sound.js`, `hearchart.js` and `words.js` (chords and words from a
-  recording), `parts.js`, `keyshift.js`, `voice.js` and `partstore.js` (the part player: splitting, the key
-  changer and player, the tune's range, keeping split songs), `theme.js` (light and dark), `search.js`, `library.js` (the starter songs and
-  sample sets), `store.js` (saving), `diagrams.js`, `render.js`, and `views/` for each screen. `src/app.css` is
-  the stylesheet and `src/page.html` the page around them.
+  keeping in step, encrypting, signing); for songs from recordings, `recording.js` and `sound.js` (reading and
+  preparing the sound), `runtime.js` (fetching, checking and keeping the networks), `ears.js`, `beats.js` and
+  `chordnet.js` (beat, chords, key), `hear.js` (the simpler listening), `words.js` and `lineup.js` (the words, heard or
+  given), `hearchart.js` (the chart); for the part player, `parts.js` (splitting), `keyshift.js` (key, speed, loops,
+  click, mixing), `voice.js` (the tune's range) and `partstore.js` (keeping split songs); `theme.js` (light and dark),
+  `search.js`, `library.js` (the starter songs and sample sets), `store.js` (saving), `diagrams.js`, `render.js`, and
+  `views/` for each screen. `src/app.css` is the stylesheet and `src/page.html` the page around them.
+- `models/` holds the neural networks that come with the page; `models/README.md` says where each is from, under what
+  licence, and how it was made ready with the scripts in `tools/`.
 - `relay/worker.js` is the relay described above. It is not part of the page; it is copied into Cloudflare.
 - `test/fixtures.mjs` holds made-up search and song pages in the shape the real sites use, for the tests.
   `test/fakerelay.mjs` is a stand-in for a public store, so the tests never touch a real one.
-  `test/synth.mjs` plays a made-up band, so the hearing can be tested on sound whose chords are known. The walk
-  through the part player uses a stand-in for the splitting model, so the real one is never fetched by the tests.
+  `test/synth.mjs` plays a made-up band, so the hearing can be tested on sound whose chords are known.
+  `test/standins.mjs` stands in for the neural networks in the walk-through, so the real ones are never fetched there.
 - `build.mjs` joins them into `index.html`, `sw.js`, `manifest.webmanifest` and `dist/artifact.html` (the same app
   as one self-contained page, for publishing as a Claude artifact).
 
@@ -203,5 +258,6 @@ node --test test/*.test.mjs
 ```
 
 `node test/smoke.mjs [folder]` opens the built page in Chromium (it needs Playwright), walks through every screen on
-a desktop and a phone and as an artifact, and saves screenshots to the folder if one is given. Commit the rebuilt
+a desktop and a phone and as an artifact, and saves screenshots to the folder if one is given. It takes about four
+minutes; with `SMOKE_PART=1/4` to `4/4` set, four of them can share the work at the same time. Commit the rebuilt
 `index.html`, `sw.js` and `manifest.webmanifest` with any change to `src/`.

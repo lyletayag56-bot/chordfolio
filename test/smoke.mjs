@@ -1,56 +1,27 @@
 // Opens the built page in Chromium and walks through it: library search, a song (transpose, capo, chord
-// diagrams), the editor, import from pasted text, sets, play mode and settings, on a desktop and a phone,
-// the part player with a stand-in splitter, then once more as a Claude artifact with an in-memory store standing
-// in for the viewer's database.
+// diagrams), the editor, import from pasted text, sets, play mode and settings, on a desktop and a phone, songs heard
+// from recordings and the part player with stand-ins for the neural networks, then once more as a Claude artifact with
+// an in-memory store standing in for the viewer's database.
 //   node test/smoke.mjs [folder for screenshots]
-// Needs Playwright (require('playwright')) and a build (node build.mjs).
+// Needs Playwright (require('playwright')) and a build (node build.mjs). It takes about four minutes. SMOKE_PART=1/4
+// walks only every fourth part of the way, from the first; four of them (1/4 to 4/4) can go at the same time.
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { pageFor, prePage } from './fixtures.mjs';
 import { FakeRelay } from './fakerelay.mjs';
 import { band, wavBytes } from './synth.mjs';
+import { standIns, served, WORDS } from './standins.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const shots = process.argv[2] || null;
 if (shots) mkdirSync(shots, { recursive: true });
-
-// Stands in for the splitting runtime and model, so the part player can be walked through without the web. It
-// "splits" by channel: the voice is the left channel and everything else the right, so a sung line on one side and
-// a band on the other come apart as they should. ?slow=ms makes each window take that long.
-const STAND_IN = `const slow = Number(new URL(import.meta.url).searchParams.get('slow') || 0);
-export const env = { wasm: {} };
-export class Tensor { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } }
-export const InferenceSession = {
-  async create(bytes, options) {
-    if (!(bytes instanceof Uint8Array) || options.executionProviders[0] !== 'wasm') throw new Error('not what the page should send');
-    return {
-      async run(feeds) {
-        if (slow) await new Promise(r => setTimeout(r, slow));
-        const re = feeds.spec_real.data, im = feeds.spec_imag.data, size = re.length / 2;
-        const outRe = new Float32Array(12 * size), outIm = new Float32Array(12 * size);
-        for (const c of [0, 1]) { // parts: drums, bass, other, vocals, guitar, piano, two channels each
-          outRe.set(re.subarray(0, size), (3 * 2 + c) * size); outIm.set(im.subarray(0, size), (3 * 2 + c) * size);
-          outRe.set(re.subarray(size), (2 * 2 + c) * size); outIm.set(im.subarray(size), (2 * 2 + c) * size);
-        }
-        return { out_spec_real: { data: outRe }, out_spec_imag: { data: outIm }, out_wave: { data: new Float32Array(6 * feeds.audio.data.length) } };
-      },
-    };
-  },
-};
-`;
-const STAND_IN_MODEL = Buffer.from('a stand-in for the splitting model\n'.repeat(6000));
-const standIn = (slow = 0, sha256 = createHash('sha256').update(STAND_IN_MODEL).digest('hex')) => `window.__chordfolioPartsTest = ${JSON.stringify({
-  runtime: `${base}stand-in/ort.mjs${slow ? `?slow=${slow}` : ''}`,
-  model: { url: `${base}stand-in/model.bin`, bytes: STAND_IN_MODEL.length, sha256 },
-})};`;
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer((req, res) => {
@@ -61,8 +32,12 @@ const server = createServer((req, res) => {
     res.end(pageFor(asked.searchParams.get('url') || ''));
     return;
   }
-  if (path === '/stand-in/ort.mjs') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(STAND_IN); return; }
-  if (path === '/stand-in/model.bin') { res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(STAND_IN_MODEL); return; }
+  if (path.startsWith('/stand-in/')) {
+    const body = served(path);
+    res.writeHead(body ? 200 : 404, { 'content-type': path.endsWith('.mjs') ? 'text/javascript' : 'application/octet-stream', 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' });
+    res.end(body);
+    return;
+  }
   const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
   if (!file.startsWith(root) || !existsSync(file)) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
@@ -113,6 +88,10 @@ writeFileSync(practice, (() => {
   return b;
 })());
 
+// both songs: 64 beats at 100 a minute, the first at 0.6 seconds
+const heardBy = seconds => ({ bpm: 100, lead: 0.6, count: 64, frames: Math.floor((seconds * 22050) / 441) + 1 });
+const playedSong = heardBy(played.samples.length / played.rate), practiceSong = heardBy(Math.max(sung.length, backingBand.length) / 44100);
+
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${recording}`] });
 const problems = [];
 let step = '';
@@ -137,10 +116,15 @@ const misaligned = page => page.evaluate(() => [...document.querySelectorAll('.l
   const ly = sg.querySelector('.ly');
   return ly && Math.abs(ly.getBoundingClientRect().bottom - sg.getBoundingClientRect().bottom) > 1.5;
 }).length);
+// Which parts of the walk are for this run.
+const [whichPart, partCount] = (process.env.SMOKE_PART || '1/1').split('/').map(Number);
+let partsSeen = 0;
+const began = Date.now();
+const mine = () => { const yes = partsSeen++ % partCount === whichPart - 1; if (yes && process.env.SMOKE_TIMES) console.log(`part ${partsSeen} at ${((Date.now() - began) / 1000).toFixed(0)}s`); return yes; };
 const go = async (page, hash) => { await page.evaluate(h => { location.hash = h; }, hash); await page.waitForTimeout(120); };
 
 // ---- desktop -------------------------------------------------------------------------------
-{
+if (mine()) {
   step = 'desktop library';
   const { context, page } = await open();
   await page.goto(base + '#songs');
@@ -499,7 +483,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- finding songs on the web ------------------------------------------------------------------
-{
+if (mine()) {
   step = 'relay setting';
   const { context, page } = await open();
   await page.goto(base + '#prefs');
@@ -636,7 +620,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await shot(page, 'web-import', true);
   await context.close();
 }
-{
+if (mine()) {
   step = 'web import on a phone';
   const { context, page } = await open({ ...devices['iPhone 13'] });
   await context.addInitScript(relay => { localStorage.setItem('chordfolio.prefs.v1', JSON.stringify({ relay })); }, base + 'relay');
@@ -650,10 +634,10 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- chords from a recording -------------------------------------------------------------------
-{
+if (mine()) {
   step = 'chords from a sound file';
-  const { context, page } = await open({ permissions: ['microphone'] });
-  await context.route(/jsdelivr|huggingface/, r => r.abort()); // the speech model is not fetched in this walk
+  const { context, page } = await open({ permissions: ['microphone'] }, standIns(base, { song: playedSong, splitter: false, speech: false }));
+  await context.route(/jsdelivr|huggingface/, r => r.abort()); // the speech model is not fetched here
   await page.goto(base + '#import');
   await page.waitForSelector('.hear .hear-row');
   assert.deepEqual(await page.$$eval('.hear .hear-row .btn', bs => bs.map(b => b.textContent.trim())), ['Choose a recording…', 'Listen with the microphone', 'Listen to a browser tab']);
@@ -676,18 +660,33 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   assert.equal((await page.textContent('.hear-used')).replace(/\s+/g, ' ').trim(), 'Chords heard: G C D Em');
   assert.equal(await page.inputValue('[name=hear-title]'), 'My Tune');
   assert.equal(await page.locator('.hear-pv .ln.bars').count() >= 4, true);
+  assert.doesNotMatch(await page.textContent('.hear-result'), /the simpler way/);
   assert.ok(await page.isVisible('[data-act=words]'));
+  // the beat counted twice as fast, and back
+  await page.click('.hear-fix [data-act=double]');
+  assert.match(await page.textContent('.hear-facts'), /200 beats a minute/);
+  await page.click('.hear-fix [data-act=half]');
+  assert.match(await page.textContent('.hear-facts'), /100 beats a minute/);
+  assert.equal((await page.textContent('.hear-used')).replace(/\s+/g, ' ').trim(), 'Chords heard: G C D Em');
+  await page.check('.hear-fix [data-act=plain]');
+  await page.fill('[name=hear-artist]', 'The Walk');
   await page.locator('.hear').scrollIntoViewIfNeeded();
   await shot(page, 'desktop-heard');
-  // the speech model cannot be reached here: it says so and keeps the chords
+  // the speech model cannot be reached here: it says so and keeps the chords (the page may open again on the way)
   await page.click('[data-act=words]');
   await page.waitForSelector('#dlg[open]');
-  assert.match(await page.textContent('#dlg'), /downloaded once/);
-  await page.selectOption('#dlg [name=language]', 'tagalog');
+  await page.waitForFunction(() => /fetches about \d+ MB/.test(document.querySelector('#dlg .sizes').textContent));
+  const before = await page.textContent('#dlg .sizes');
+  await page.uncheck('#dlg [name=separate]');
+  await page.waitForFunction(was => document.querySelector('#dlg .sizes').textContent !== was, before); // less to fetch without the splitter
+  await page.selectOption('#dlg [name=language]', 'tl');
+  await shot(page, 'desktop-words-dialog');
   await page.click('#dlg button[value=go]');
-  await page.waitForFunction(() => /speech model could not/.test(document.getElementById('toast').textContent), null, { timeout: 20000 });
+  await page.waitForFunction(() => /speech model could not/.test(document.getElementById('toast').textContent), null, { timeout: 30000 });
   await page.waitForSelector('[data-act=add]');
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('chordfolio.hear.language'))), 'tagalog');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('chordfolio.hear.language'))), 'tl');
+  assert.equal(await page.isChecked('.hear-fix [data-act=plain]'), true);
+  assert.equal(await page.inputValue('[name=hear-artist]'), 'The Walk');
   await page.fill('[name=hear-title]', 'Tune in G');
   await page.click('[data-act=add]');
   await page.waitForFunction(() => location.hash.startsWith('#song-'));
@@ -697,9 +696,11 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await shot(page, 'desktop-heard-song');
   await context.close();
 }
-{
+if (mine()) {
+  // here the networks cannot be fetched, so it is the older, simpler listening that is walked through
   step = 'chords by listening';
   const { context, page } = await open({ permissions: ['microphone'] });
+  await context.route(/jsdelivr|huggingface/, r => r.abort());
   await page.goto(base + '#import');
   await page.click('[data-act=mic]');
   await page.waitForSelector('.hear-live');
@@ -710,6 +711,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await page.click('[data-act=stop]');
   await page.waitForSelector('.hear-result', { timeout: 60000 });
   assert.match(await page.textContent('.hear-facts'), /Key of G · 100 beats a minute/);
+  assert.match(await page.textContent('.hear-result'), /heard the simpler way/);
   assert.match(await page.inputValue('[name=hear-title]'), /^Heard /);
   // cancelling leaves nothing behind, and too short a listen says so
   await page.click('[data-act=again]');
@@ -725,9 +727,10 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   assert.match(await page.textContent('.hear-note'), /too short/);
   await context.close();
 }
-{
+if (mine()) {
   step = 'chords from a recording on a phone';
-  const { context, page } = await open({ ...devices['iPhone 13'], permissions: ['microphone'] });
+  const { context, page } = await open({ ...devices['iPhone 13'], permissions: ['microphone'] }, standIns(base, { song: playedSong }));
+  await context.route(/jsdelivr|huggingface/, r => r.abort());
   await page.goto(base + '#import');
   await page.waitForSelector('.hear .hear-row');
   assert.deepEqual(await page.$$eval('.hear .hear-row .btn', bs => bs.map(b => b.textContent.trim())), ['Choose a recording…', 'Listen with the microphone']);
@@ -742,10 +745,192 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await context.close();
 }
 
+// ---- the words of a recording, and practising with it ----------------------------------------------
+if (mine()) {
+  step = 'words from a recording';
+  const { context, page } = await open({}, standIns(base, { slow: 400, song: practiceSong }));
+  await context.route(/jsdelivr|huggingface/, r => r.abort());
+  const downloads = [];
+  page.on('download', d => downloads.push(d));
+  const chart = where => page.$$eval(`${where} .sec`, ss => ss.map(x => [x.querySelector('.lab')?.textContent || '', ...[...x.querySelectorAll('.ln')].map(l => [...l.querySelectorAll('.ly')].map(y => y.textContent).join('').replace(/\u200b/g, '').replace(/\s+/g, ' ').trim())]));
+  await page.goto(base + '#import');
+  await page.waitForSelector('.hear .hear-row');
+  await page.setInputFiles('#hear-file', practice);
+  await page.waitForSelector('.hear-result', { timeout: 60000 });
+  assert.match(await page.textContent('.hear-facts'), /Key of G · 100 beats a minute · 4\/4/);
+  await page.click('[data-act=words]');
+  await page.waitForSelector('#dlg[open]');
+  assert.equal(await page.isVisible('#dlg [name=words]'), false);
+  await page.click('#dlg button[value=go]');
+  // it carries on while other pages are looked at, and the small bar says so
+  await page.waitForSelector('.hear-status');
+  await go(page, 'songs');
+  await page.waitForFunction(() => /Listening to Practice Tune\s*\d+%/.test(document.querySelector('.parts-bar:not([hidden])')?.textContent || ''), null, { timeout: 5000 });
+  await page.click('.parts-bar .pb-main');
+  await page.waitForSelector('.hear-status');
+  assert.equal(await page.isHidden('.parts-bar'), true);
+  await page.waitForFunction(() => /Words added/.test(document.getElementById('toast').textContent), null, { timeout: 90000 });
+  const sungAs = WORDS.join(' ').replace(/[.,]/g, '');
+  let got = await chart('.hear-pv');
+  assert.deepEqual(got.map(p => p[0]).filter(l => /Verse|Chorus/.test(l)), ['Verse 1', 'Chorus', 'Verse 2', 'Chorus'], JSON.stringify(got));
+  assert.equal(got.filter(p => /Verse|Chorus/.test(p[0])).flatMap(p => p.slice(1)).join(' ').replace(/[.,]/g, ''), sungAs);
+  await page.locator('.hear').scrollIntoViewIfNeeded();
+  await shot(page, 'desktop-heard-words');
+
+  step = 'words from a recording: the right ones, given';
+  await page.click('[data-act=words]');
+  await page.waitForSelector('#dlg[open]');
+  assert.match(await page.textContent('#dlg h2'), /Change the words/);
+  assert.equal(await page.locator('#dlg [name=separate]').count(), 0, 'the voice is out of the music already');
+  await page.check('#dlg [name=way][value=mine]');
+  await page.click('#dlg button[value=go]');
+  assert.ok(await page.isVisible('#dlg[open]'), 'nothing was given yet');
+  // a chord sheet with the chorus written once; a verse and the chorus are told by their names
+  await page.fill('#dlg [name=words]', 'Verse 1:\nG           C\nRAIN came down on the town\nI was far from my own door\n\nChorus:\nTake me home by the river\nLet the lights lead me on\n\nVerse 2:\nNow the sun is on the hill\nAnd the road is dry now');
+  await page.click('#dlg button[value=go]');
+  await page.waitForFunction(() => /Your words are in place/.test(document.getElementById('toast').textContent), null, { timeout: 60000 });
+  got = (await chart('.hear-pv')).filter(p => /Verse|Chorus/.test(p[0]));
+  assert.deepEqual(got.map(p => p[0]), ['Verse 1', 'Chorus', 'Verse 2', 'Chorus']);
+  assert.deepEqual(got[0].slice(1), ['RAIN came down on the town', 'I was far from my own door']);
+  assert.deepEqual(got[3].slice(1), got[1].slice(1));
+
+  step = 'practise with it: the chart moves along';
+  await page.click('[data-act=practise]');
+  await page.waitForSelector('.pp-player:not([hidden])', { timeout: 30000 });
+  assert.equal(await page.textContent('.pp-title'), 'Practice Tune');
+  assert.match(await page.textContent('.pp-open'), /Kept on this device/);
+  await page.waitForSelector('.fw-lines .ln');
+  assert.deepEqual((await page.$$eval('.fw-head b', bs => bs.map(b => b.textContent))).filter(l => /Verse|Chorus/.test(l)), ['Verse 1', 'Chorus', 'Verse 2', 'Chorus']);
+  await page.waitForFunction(() => /The tune runs from/.test(document.querySelector('.pp-fit').textContent), null, { timeout: 60000 });
+  await page.click('.pp-play');
+  await page.waitForFunction(() => /RAIN/.test(document.querySelector('.fw-lines .ln.now')?.textContent || ''), null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('.fw-chord').textContent === 'G', null, { timeout: 5000 });
+  assert.match(await page.textContent('.fw-next'), /then [A-F]/);
+  assert.equal(await page.locator('.fw-beats i').count(), 4);
+  await page.locator('.pp-follow').scrollIntoViewIfNeeded();
+  await shot(page, 'desktop-follow');
+  // a press on a line plays from there
+  const third = page.locator('.fw-lines .ln', { hasText: 'Now the' });
+  await third.click();
+  await page.waitForFunction(() => /Now the/.test(document.querySelector('.fw-lines .ln.now')?.textContent || ''), null, { timeout: 5000 });
+
+  step = 'practise with it: over and over, slower, in another key';
+  await page.locator('.fw-part', { hasText: 'Chorus' }).first().locator('[data-loop]').click();
+  assert.match(await page.textContent('.pp-ways'), /Looping 0:0\d–0:1\d/);
+  assert.equal(await page.locator('[data-loop][aria-pressed=true]').count(), 1);
+  const span = await page.evaluate(() => /Looping 0:(\d+)–0:(\d+)/.exec(document.querySelector('.pp-ways').textContent).slice(1).map(Number));
+  assert.ok(span[1] - span[0] >= 6 && span[1] - span[0] <= 10, `${span}`);
+  await page.locator('.pp-seek').fill(String(span[1] - 0.8)); // near its end: it comes round again
+  await page.waitForFunction(([from, to]) => { const t = Number(/0:(\d+) \//.exec(document.querySelector('.pp-time').textContent)[1]); return t >= from && t < to - 3; }, span, { timeout: 6000 });
+  await page.click('.pp-ways [data-act=slower]');
+  await page.click('.pp-ways [data-act=slower]');
+  assert.match(await page.textContent('.pp-ways'), /90%/);
+  await page.click('.pp-key [data-act=up]');
+  assert.equal((await page.textContent('.fw-lines .ch:not(.e)')).trim(), 'Ab', 'the chart moves with the key');
+  await page.check('.pp-ways [data-act=click]');
+  await shot(page, 'desktop-practise', true);
+  await go(page, 'songs');
+  await page.waitForSelector('.parts-bar:not([hidden])');
+  assert.match(await page.textContent('.parts-bar .pb-name'), /Practice Tune\s*\+1 · 90%/);
+  await go(page, 'parts');
+
+  step = 'practise with it: counted in, by the space bar';
+  await page.click('.pp-play');
+  await page.waitForFunction(() => /Play/.test(document.querySelector('.pp-play').textContent));
+  await page.check('.pp-ways [data-act=count]');
+  await page.evaluate(() => document.activeElement.blur());
+  const stood = await page.textContent('.pp-time');
+  await page.keyboard.press(' ');
+  await page.waitForTimeout(1200);
+  assert.equal(await page.textContent('.pp-time'), stood, 'four clicks first');
+  await page.waitForFunction(was => document.querySelector('.pp-time').textContent !== was, stood, { timeout: 8000 });
+  await page.keyboard.press(' ');
+  await page.waitForFunction(() => /Play/.test(document.querySelector('.pp-play').textContent));
+
+  step = 'practise with it: the mix as a file';
+  await page.click('[data-mix=novoice]');
+  await page.click('[data-act=save-mix]');
+  for (let i = 0; i < 300 && !downloads.length; i++) await page.waitForTimeout(100);
+  assert.equal(downloads.length, 1, 'the mix was saved');
+  assert.match(downloads[0].suggestedFilename(), /^Practice Tune \(no voice, key \+1, 90 percent speed, 0\.0\d to 0\.1\d\)\.wav$/);
+  const mix = readFileSync(await downloads[0].path()), seconds = (mix.length - 44) / 4 / 44100;
+  assert.ok(Math.abs(seconds - (span[1] - span[0]) / 0.9) < 1.5, `${seconds} seconds of ${span}`);
+  let loud = 0;
+  for (let i = 44; i < mix.length; i += 200) loud = Math.max(loud, Math.abs(mix.readInt16LE(i)));
+  assert.ok(loud > 3000, `as loud as ${loud}`);
+  await page.click('.pp-ways [data-act=unloop]');
+  assert.equal(await page.locator('[data-loop][aria-pressed=true]').count(), 0);
+
+  step = 'practise with it: into the songs';
+  await page.click('.pp-follow [data-act=double]');
+  assert.match(await page.textContent('.pp-follow .tg'), /200/);
+  await page.click('.pp-follow [data-act=half]');
+  await page.click('.pp-follow [data-act=to-songs]');
+  await page.waitForSelector('.pp-follow a[href^="#song-"]');
+  await page.click('.pp-follow a[href^="#song-"]');
+  await page.waitForSelector('.song .chart');
+  assert.match(await page.textContent('.song'), /Practice Tune/);
+  assert.match(await page.textContent('.song .chart'), /RAIN/);
+  await context.close();
+}
+
+// ---- under a name that gets the offline copy, unlike 127.0.0.1 ------------------------------------
+if (mine()) {
+  step = 'practise with a recording: the page opens again, kept apart, and carries on';
+  const site = base.replace('127.0.0.1', 'app.localhost');
+  const { context, page } = await open({}, standIns(site, { song: practiceSong }));
+  await context.route(/jsdelivr|huggingface/, r => r.abort());
+  await page.goto(site + '#import');
+  await page.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 20000 });
+  assert.equal(await page.evaluate(() => crossOriginIsolated), false);
+  await page.setInputFiles('#hear-file', practice);
+  await page.waitForSelector('.hear-result', { timeout: 60000 });
+  await page.fill('[name=hear-title]', 'Taken along');
+  await page.click('[data-act=practise]');
+  await page.waitForURL(/\?parts#parts$/, { timeout: 20000 });
+  await page.waitForSelector('.pp-player:not([hidden])', { timeout: 60000 });
+  assert.equal(await page.textContent('.pp-title'), 'Taken along');
+  assert.ok(await page.locator('.fw-lines .ln').count() > 2, 'with the chords that were heard before');
+
+  step = 'words from a recording: the page opens again, kept apart, and carries on';
+  await page.goto(site + '#import');
+  await page.waitForSelector('.hear .hear-row');
+  assert.equal(await page.evaluate(() => crossOriginIsolated), false);
+  await page.setInputFiles('#hear-file', practice);
+  await page.waitForSelector('.hear-result', { timeout: 60000 });
+  await page.fill('[name=hear-title]', 'Handed over');
+  await page.click('.hear-fix [data-act=double]');
+  await page.click('[data-act=words]');
+  await page.waitForSelector('#dlg[open]');
+  await page.click('#dlg button[value=go]');
+  await page.waitForURL(/\?parts#import$/, { timeout: 20000 });
+  await page.waitForFunction(() => /Words added/.test(document.getElementById('toast').textContent), null, { timeout: 90000 });
+  assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+  assert.equal(await page.inputValue('[name=hear-title]'), 'Handed over');
+  assert.match(await page.textContent('.hear-facts'), /200 beats a minute/, 'as it was left');
+  assert.match(await page.textContent('.hear-pv'), /Rain came down/);
+
+  step = 'with no connection: a recording is heard, its words found, and split';
+  await context.setOffline(true);
+  await page.reload();
+  await page.waitForSelector('.hear .hear-row');
+  await page.setInputFiles('#hear-file', practice);
+  await page.waitForSelector('.hear-result', { timeout: 60000 });
+  assert.doesNotMatch(await page.textContent('.hear-result'), /the simpler way/);
+  await page.click('[data-act=words]');
+  await page.waitForSelector('#dlg[open]');
+  await page.click('#dlg button[value=go]');
+  await page.waitForFunction(() => /Words added/.test(document.getElementById('toast').textContent), null, { timeout: 90000 });
+  await page.click('[data-act=practise]');
+  await page.waitForSelector('.pp-player:not([hidden])', { timeout: 30000 });
+  assert.equal(await page.locator('.pp-item').count(), 3);
+  await context.close();
+}
+
 // ---- the part player --------------------------------------------------------------------------
-{
+if (mine()) {
   step = 'part player: from Import';
-  const { context, page } = await open({}, standIn(400));
+  const { context, page } = await open({}, standIns(base, { slow: 400, song: practiceSong, speech: false }));
   await context.route(/jsdelivr|huggingface/, r => r.abort()); // the real runtime and model are never fetched here
   const downloads = [];
   page.on('download', d => downloads.push(d));
@@ -775,13 +960,13 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   assert.equal(await page.locator('.pp-error').count(), 0);
 
   step = 'part player: a model that does not arrive whole';
-  await page.evaluate(() => { window.__chordfolioPartsTest.model.sha256 = '0'.repeat(64); window.__chordfolioPartsTest.runtime = window.__chordfolioPartsTest.runtime.replace(/\?.*/, ''); });
+  await page.evaluate(() => { window.__chordfolioPartsTest.model.weights.sha256 = '0'.repeat(64); });
   await page.setInputFiles('.pp-open [data-act=file]', practice);
   await page.waitForSelector('.pp-error', { timeout: 20000 });
-  assert.match(await page.textContent('.pp-error'), /model could not be fetched or started \(The model did not arrive whole\.\)/);
+  assert.match(await page.textContent('.pp-error'), /model could not be fetched or started \(A file it needs did not arrive whole\.\)/);
 
   step = 'part player: split';
-  await page.evaluate(s => { window.__chordfolioPartsTest.model.sha256 = s; }, createHash('sha256').update(STAND_IN_MODEL).digest('hex'));
+  await page.evaluate(standIns(base, { speech: false })); // all as it should be, and quicker
   await page.setInputFiles('.pp-open [data-act=file]', practice);
   await page.waitForSelector('.pp-player:not([hidden])', { timeout: 60000 });
   assert.equal(await page.textContent('.pp-title'), 'Practice Tune');
@@ -895,9 +1080,9 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   assert.equal(await page.evaluate(() => new Promise(r => { const q = indexedDB.open('chordfolio-parts'); q.onsuccess = () => { const db = q.result; const c = db.transaction('sound').objectStore('sound').count(); c.onsuccess = () => { r(c.result); db.close(); }; }; })), 0, 'its sound has gone too');
   await context.close();
 }
-{
+if (mine()) {
   step = 'part player on a phone';
-  const { context, page } = await open({ ...devices['iPhone 13'] }, standIn());
+  const { context, page } = await open({ ...devices['iPhone 13'] }, standIns(base, { song: practiceSong, speech: false }));
   await context.route(/jsdelivr|huggingface/, r => r.abort());
   await page.goto(base + '?parts#parts');
   await page.setInputFiles('.pp-open [data-act=file]', practice);
@@ -906,7 +1091,19 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   await page.selectOption('.pp-fit [data-act=voice]', 'tenor');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'nothing sticks out sideways');
   await shot(page, 'phone-parts', true);
-  await page.click('.pp-play');
+  // down at the chart, with Play out of sight, the small bar has it
+  assert.equal(await page.isHidden('.parts-bar'), true);
+  await page.waitForSelector('.fw-lines .ln', { timeout: 60000 });
+  await page.locator('.pp-follow').scrollIntoViewIfNeeded();
+  await page.waitForSelector('.parts-bar:not([hidden])');
+  await page.click('.parts-bar .pb-play');
+  await page.waitForFunction(() => /^0:0[7-9]/.test(document.querySelector('.pb-time').textContent), null, { timeout: 15000 });
+  await shot(page, 'phone-follow');
+  await page.click('.parts-bar .pb-back');
+  await page.waitForFunction(() => /^0:0[2-4]/.test(document.querySelector('.pb-time').textContent), null, { timeout: 3000 });
+  await page.click('.parts-bar .pb-main');
+  await page.waitForSelector('.parts-bar', { state: 'hidden', timeout: 5000 });
+  assert.match(await page.textContent('.pp-play'), /Pause/);
   await go(page, 'sets');
   await page.waitForSelector('.parts-bar:not([hidden])');
   const bar = await page.locator('.parts-bar').boundingBox();
@@ -916,7 +1113,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- light and dark ------------------------------------------------------------------------------
-{
+if (mine()) {
   step = 'light and dark switch';
   const bg = page => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   const LIGHT = 'rgb(255, 255, 255)', DARK = 'rgb(19, 17, 16)';
@@ -960,7 +1157,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
   assert.equal(await bg(page), LIGHT);
   await context.close();
 }
-{
+if (mine()) {
   step = 'light and dark switch on a phone';
   for (const width of [390, 375, 360, 320]) {
     const { context, page } = await open({ ...devices['iPhone 13'], viewport: { width, height: 700 } });
@@ -978,7 +1175,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- dark, 720 px ----------------------------------------------------------------------------
-{
+if (mine()) {
   step = 'dark 720';
   const { context, page } = await open({ viewport: { width: 720, height: 900 }, colorScheme: 'dark' });
   await page.goto(base + '#song-pd-it-is-well');
@@ -991,7 +1188,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- a tablet held upright: the chart in two columns -----------------------------------------
-{
+if (mine()) {
   step = 'tablet upright';
   const columns = page => page.evaluate(() => new Set([...document.querySelectorAll('.chart .sec')].map(x => Math.round(x.getBoundingClientRect().left))).size);
   for (const [width, height, want] of [[744, 1133, 2], [820, 1180, 2], [600, 960, 1]]) {
@@ -1009,7 +1206,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- phone ---------------------------------------------------------------------------------
-{
+if (mine()) {
   step = 'phone';
   const { context, page } = await open({ ...devices['iPhone 13'] });
   await page.goto(base);
@@ -1045,7 +1242,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- a page opened again where it was -------------------------------------------------------
-{
+if (mine()) {
   step = 'refresh on a set of your own';
   const own = () => {
     if (location.protocol === 'about:') return; // the blank page between two visits has no storage
@@ -1116,7 +1313,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- a shared library on two devices -------------------------------------------------------
-{
+if (mine()) {
   step = 'shared library: start one';
   const stores = new Map(); // one stand-in store for each address the page reaches for
   const sockets = new Set();
@@ -1292,7 +1489,7 @@ const go = async (page, hash) => { await page.evaluate(h => { location.hash = h;
 }
 
 // ---- as an artifact ------------------------------------------------------------------------
-{
+if (mine()) {
   step = 'artifact';
   const fakeClaude = () => {
     const docs = new Map();
@@ -1379,5 +1576,5 @@ if (problems.length) {
   console.log(problems.join('\n'));
   process.exitCode = 1;
 } else {
-  console.log('smoke: all steps passed');
+  console.log(partCount > 1 ? `smoke: all steps passed, part ${whichPart} of ${partCount}` : 'smoke: all steps passed');
 }

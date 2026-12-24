@@ -1,5 +1,5 @@
 // Split songs kept on this device (IndexedDB): a record for each song, and the sound of its parts kept apart, so
-// the list shows without reading any sound.
+// the list shows without reading any sound. And a recording put aside for a moment, while the page opens again.
 const NAME = 'chordfolio-parts';
 let opening = null;
 
@@ -7,11 +7,12 @@ function db() {
   if (opening) return opening;
   opening = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') { reject(new Error('This browser keeps no data for pages.')); return; }
-    const req = indexedDB.open(NAME, 1);
+    const req = indexedDB.open(NAME, 2);
     req.onupgradeneeded = () => {
       const d = req.result;
       if (!d.objectStoreNames.contains('songs')) d.createObjectStore('songs', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('sound')) d.createObjectStore('sound');
+      if (!d.objectStoreNames.contains('pending')) d.createObjectStore('pending');
     };
     req.onsuccess = () => {
       const d = req.result;
@@ -36,7 +37,8 @@ const result = req => new Promise((resolve, reject) => {
 });
 const soundKey = (id, i) => `${id}/${i}`;
 
-// The kept songs, newest first: { id, name, duration, created, names, faint, bytes, range, key }.
+// The kept songs, newest first: { id, name, duration, created, names, faint, bytes, range, key, heard, words, songId }:
+// heard and words are what the listening made of the song (see views/hearing.js), songId the song it became.
 export async function listSplits() {
   const d = await db();
   const all = await result(d.transaction('songs').objectStore('songs').getAll());
@@ -83,4 +85,25 @@ export async function deleteSplit(id) {
   const count = meta ? meta.names.length : 8;
   for (let i = 0; i < count; i++) tx.objectStore('sound').delete(soundKey(id, i));
   return done;
+}
+
+// One part of a kept song: name is one of its record's names.
+export async function loadPart(id, name) {
+  const d = await db(), tx = d.transaction(['songs', 'sound']), meta = await result(tx.objectStore('songs').get(id)), i = meta ? meta.names.indexOf(name) : -1;
+  return i < 0 ? null : result(tx.objectStore('sound').get(soundKey(id, i)));
+}
+
+// A recording and what was being done with it ({ kind, file, ... }), put aside until the page has opened again; taken
+// once, and only soon.
+export async function keepPending(what) {
+  const d = await db(), tx = d.transaction('pending', 'readwrite'), done = finished(tx);
+  tx.objectStore('pending').put({ ...what, at: Date.now() }, 'now');
+  return done;
+}
+export async function takePending(kind) {
+  const d = await db(), tx = d.transaction('pending', 'readwrite'), done = finished(tx), got = await result(tx.objectStore('pending').get('now'));
+  const mine = got && got.kind === kind;
+  if (mine) tx.objectStore('pending').delete('now');
+  await done;
+  return mine && Date.now() - got.at < 120000 ? got : null;
 }

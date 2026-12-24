@@ -77,8 +77,9 @@ writeFileSync(join(root, 'index.html'), web);
 
 const version = createHash('sha256').update(web).digest('hex').slice(0, 10);
 const sw = `// Offline copy of Chordfolio. Pages and icons: network first, then the saved copy; fonts: the saved copy first.
-// The part player's page (?parts) is also kept apart from other sites (cross-origin isolation, which GitHub Pages
-// cannot ask for itself), so its splitter may run on several threads.
+// A page opened with ?parts is also kept apart from other sites (cross-origin isolation, which GitHub Pages cannot ask
+// for itself), so that what listens to songs and splits them may run on several threads. The networks under models/ are
+// kept by the page itself, once they are asked for (runtime.js).
 const CACHE = 'chordfolio-${version}';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
@@ -101,6 +102,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin === self.location.origin) {
+    if (url.pathname.includes('/models/')) return;
     const own = req.mode === 'navigate' && url.searchParams.has('parts') ? isolated : res => res;
     e.respondWith(fetch(req).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
@@ -108,6 +110,12 @@ self.addEventListener('fetch', e => {
     }).catch(() => caches.match(req, { ignoreSearch: true })
       .then(hit => hit || (req.mode === 'navigate' ? caches.match('./index.html') : Response.error()))
       .then(own)));
+  } else if (url.hostname === 'cdn.jsdelivr.net' && url.pathname.startsWith('/npm/@huggingface/transformers@')) {
+    // the speech library, one fixed version: kept with the models, so that words can be found with no connection
+    e.respondWith(caches.open('chordfolio models').then(c => c.match(req.url).then(hit => hit || fetch(req).then(res => {
+      if (res.ok) c.put(req.url, res.clone());
+      return res;
+    }))));
   } else if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
     e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => {
       const copy = res.clone();

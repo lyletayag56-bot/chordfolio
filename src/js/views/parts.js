@@ -1,23 +1,27 @@
 // The part player: a recording split into its parts (voice, drums, bass, guitar, piano and the rest), each to hear
-// alone, quieter or not at all, the whole in another key at the same speed, with a key suggested for the
-// singer's own range. What it is doing lives here, outside the page, so it carries on (and keeps playing) while
-// other pages are open; a small bar at the foot of those pages shows it.
+// alone, quieter or not at all, the whole in another key or slower, a part of it over and over, with its chords and
+// words moving along, and a key suggested for the singer's own range. What it is doing lives here, outside the page, so
+// it carries on (and keeps playing) while other pages are open; a small bar at the foot of those pages shows it.
 import { esc, local, safeFilename, plural, timeAgo } from '../util.js';
 import { toast, confirmDialog } from '../ui.js';
-import { keepAwake, saveFile, inArtifact } from '../platform.js';
-import { splitSong, decodeSong, partsAvailable, MODEL_SIZE, RATE } from '../parts.js';
-import { createPlayer, playerAvailable } from '../keyshift.js';
+import { saveFile, inArtifact } from '../platform.js';
+import { partsAvailable, splitFiles, RATE } from '../parts.js';
+import { createPlayer, playerAvailable, saveMix } from '../keyshift.js';
 import { voiceRange, fitToVoice, noteName, VOICES } from '../voice.js';
-import { hearChords } from '../hear.js';
+import { hearSong, changeFeel } from '../ears.js';
+import { graphics, forgetWords, wordsAvailable } from '../words.js';
 import { transposeKey } from '../music.js';
-import { clock, titleFromFile } from '../hearchart.js';
-import { listSplits, saveSplit, loadSplit, deleteSplit, updateSplit } from '../partstore.js';
+import { clock, titleFromFile, chartParts, wordsForChart, songFrom } from '../hearchart.js';
+import { takeApart, decodeStereo, voiceOf, allOf, splitProgress, timedProgress, LIMIT, ACCEPT } from '../recording.js';
+import { sizeOf } from '../runtime.js';
+import { listSplits, loadSplit, loadPart, deleteSplit, updateSplit, keepPending, takePending } from '../partstore.js';
+import { mountFollow, barsAround } from './follow.js';
+import { askForWords, findWords, foundNote, failedNote } from './wordsfind.js';
 
-const LIMIT = 10 * 60; // seconds of a recording that are split
-const ACCEPT = 'audio/*,video/mp4,video/webm,.mp3,.m4a,.wav,.ogg,.oga,.flac,.aac,.opus,.mp4,.webm,.mov';
 const LABEL = { vocals: 'Voice', drums: 'Drums', bass: 'Bass', guitar: 'Guitar', piano: 'Piano', other: 'Everything else' };
 const ORDER = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
-const KEPT_VOICE = 'chordfolio.voice';
+const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.25];
+const KEPT_VOICE = 'chordfolio.voice', KEPT_CLICK = 'chordfolio.click';
 const MB = 1e6; // megabytes as the sizes in the text are given
 
 export const partsUsable = partsAvailable && playerAvailable && !inArtifact;
@@ -28,7 +32,7 @@ const S = {
   name: '',
   progress: null,
   ctl: null,
-  song: null, // the open song's record, as kept: { id, name, duration, created, names, faint, bytes, range, key, kept }
+  song: null, // the open song's record, as kept: { id, name, duration, created, names, faint, bytes, range, key, heard, words, songId, kept }
   player: null,
   time: 0,
   playing: false,
@@ -36,8 +40,16 @@ const S = {
   muted: new Set(),
   solo: new Set(),
   semitones: 0,
+  speed: 1,
+  loop: null, // { from, to } in seconds, with the `part` of the chart it is, if it is one
+  mark: null, // where a loop set by hand is to begin
+  click: { on: false, count: false, ...(local.get(KEPT_CLICK, null) || {}) },
+  finding: null, // while the words are being found: { text, value, stop }
+  saving: null, // while a mix is being saved: how far, 0 to 1
+  job: null, // what the listening card is busy with, for the bar: { text, where, href }
   error: '',
   saved: null,
+  away: false, // the player's own Play button is out of sight on its page
   listening: false,
   watchers: new Set(),
 };
@@ -50,9 +62,6 @@ function gains() {
   return S.song.names.map(n => ((anySolo ? S.solo.has(n) : !S.muted.has(n)) ? (S.volume[n] ?? 1) : 0));
 }
 const applyGains = () => { if (S.player) S.player.setGains(gains()); };
-
-// Threads need a page the browser keeps apart from other sites (see the service worker); a core is left free.
-const threads = () => (self.crossOriginIsolated ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1);
 
 function messageFor(err) {
   const m = String((err && err.message) || err || '');
@@ -68,55 +77,37 @@ async function refreshSaved() {
 
 async function closeSong() {
   const p = S.player;
-  S.player = null;
-  S.song = null;
-  S.playing = false;
-  S.time = 0;
+  if (S.finding) S.finding.stop();
+  Object.assign(S, { player: null, song: null, playing: false, time: 0, loop: null, mark: null, finding: null });
   if (p) await p.close();
 }
 
-async function start(file) {
-  if (['reading', 'splitting', 'finishing'].includes(S.phase)) return;
+const busyPhase = () => ['reading', 'splitting', 'finishing'].includes(S.phase);
+
+// Splits a recording and opens it. from: { file } or { sound }; more: what is known of it already (chords, words).
+async function start(from, name, more = {}) {
+  if (busyPhase()) return;
   await closeSong();
-  S.name = titleFromFile(file.name) || 'Recording';
+  S.name = name || 'Recording';
   S.phase = 'reading';
   S.error = '';
   changed();
   let sound;
-  try { sound = await decodeSong(file); } catch {
+  try { sound = await decodeStereo(from); } catch {
     S.phase = 'failed';
     S.error = 'That file could not be read as sound. Try an MP3, M4A, WAV or OGG file.';
     changed();
     return;
   }
-  let { left, right } = sound;
-  const cut = left.length > LIMIT * RATE;
-  if (cut) { left = left.slice(0, LIMIT * RATE); right = right.slice(0, LIMIT * RATE); }
-  if (cut) toast(`Only the first ${LIMIT / 60} minutes are split.`);
-  const duration = left.length / RATE;
+  if (sound.cut) toast(`Only the first ${LIMIT / 60} minutes are split.`);
   S.phase = 'splitting';
-  S.progress = { stage: 'start', began: Date.now() };
+  S.progress = { stage: 'start' };
   S.ctl = new AbortController();
   changed();
-  keepAwake(true);
-  let parts;
+  let got;
   try {
-    // A test may stand in its own runtime and model (see test/smoke.mjs).
-    const stand = window.__chordfolioPartsTest || {};
-    parts = await splitSong(left, right, {
-      signal: S.ctl.signal,
-      threads: threads(),
-      ...(stand.runtime ? { runtime: stand.runtime } : {}),
-      ...(stand.model ? { model: stand.model } : {}),
-      onProgress: p => {
-        const now = Date.now();
-        const prev = S.progress || {};
-        S.progress = { ...p, began: prev.began, firstAt: p.stage === 'parts' && p.done === 0 ? now : prev.firstAt, at: now };
-        changed('progress');
-      },
-    });
+    got = await takeApart(S.name, sound, { signal: S.ctl.signal, more, onProgress: p => { S.progress = timedProgress(S.progress, p); if (p.stage === 'parts' && p.done === p.of) { S.phase = 'finishing'; changed(); } else changed('progress'); } });
   } catch (err) {
-    keepAwake(false);
     S.ctl = null;
     if (err && err.code === 'stopped') { S.phase = 'pick'; changed(); return; }
     S.phase = 'failed';
@@ -124,63 +115,17 @@ async function start(file) {
     changed();
     return;
   }
-  keepAwake(false);
   S.ctl = null;
-  S.phase = 'finishing';
-  changed();
-  const meta = {
-    id: 'split-' + Date.now().toString(36),
-    name: S.name,
-    duration,
-    created: Date.now(),
-    names: parts.map(p => p.name),
-    faint: faintParts(parts),
-    bytes: parts.reduce((s, p) => s + p.data.byteLength, 0),
-  };
-  let kept = false;
-  try {
-    await saveSplit(meta, parts.map(p => p.data));
-    kept = true;
-    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  } catch {
-    toast('There was not room to keep this song on the device; it stays open until you close it.', { ms: 6000 });
-  }
-  await open({ ...meta, kept }, parts.map(p => p.data));
+  if (!got.meta.kept) toast('There was not room to keep this song on the device; it stays open until you close it.', { ms: 6000 });
+  await open(got.meta, got.datas);
   refreshSaved();
-}
-
-// Parts with next to nothing in them: a twentieth of the loudest part's level, or less.
-function faintParts(parts) {
-  const level = parts.map(({ data }) => {
-    let s = 0;
-    for (let i = 0; i < data.length; i += 7) s += data[i] * data[i];
-    return Math.sqrt(s / Math.max(1, data.length / 7));
-  });
-  const top = Math.max(...level, 1);
-  return parts.filter((p, i) => level[i] < top / 20).map(p => p.name);
-}
-
-// The parts with a key and no voice, as one quieter channel, for hearing the key.
-function backing(names, datas) {
-  const step = 4, length = datas[0].length / 2, n = Math.floor(length / step);
-  const out = new Float32Array(n);
-  names.forEach((name, p) => {
-    if (name === 'vocals' || name === 'drums') return;
-    const d = datas[p];
-    for (let i = 0; i < n; i++) {
-      let s = 0;
-      for (let j = 0; j < step; j++) s += d[i * step + j] + d[length + i * step + j];
-      out[i] += s / (2 * step * 32768);
-    }
-  });
-  return { samples: out, rate: RATE / step };
 }
 
 // Opens a split song in the player; datas (one Int16Array a part) are handed over to it.
 async function open(meta, datas) {
-  // The tune's range and the key are heard once, after a song is first opened, and kept with it.
+  // The tune's range, the beat, the chords and the key are heard once, after a song is first opened, and kept with it.
   const voice = meta.range === undefined && meta.names.includes('vocals') ? datas[meta.names.indexOf('vocals')].slice() : null;
-  const keyFrom = meta.key === undefined ? backing(meta.names, datas) : null;
+  const all = meta.heard === undefined ? allOf(meta, datas) : null;
   let player;
   try {
     player = await createPlayer(meta.names.map((name, i) => ({ name, data: datas[i], keyed: name !== 'drums' })), RATE);
@@ -190,38 +135,43 @@ async function open(meta, datas) {
     changed();
     return;
   }
-  S.player = player;
-  S.song = meta;
-  S.phase = 'ready';
-  S.time = 0;
-  S.playing = false;
-  S.volume = {};
-  S.muted = new Set();
-  S.solo = new Set();
-  S.semitones = 0;
+  Object.assign(S, { player, song: meta, phase: 'ready', time: 0, playing: false, volume: {}, muted: new Set(), solo: new Set(), semitones: 0, speed: 1, loop: null, mark: null, finding: null, saving: null });
   player.on('time', (t, playing) => { S.time = t; S.playing = playing; changed('time'); });
   player.on('ended', () => { S.playing = false; changed('time'); });
   applyGains();
+  applyBeats();
   changed();
-  listen(meta, voice, keyFrom);
+  listen(meta, voice, all);
 }
 
-// Hears the tune's range in the voice and the key in the rest, after the song has opened.
-async function listen(meta, voice, keyFrom) {
-  if (!voice && !keyFrom) return;
+// The song's beats, for the click.
+function applyBeats() {
+  const h = S.song && S.song.heard;
+  if (!S.player || !h) return;
+  S.player.setBeats(h.beats, h.places.map(p => p === 0));
+  S.player.setClick(S.click.on ? 0.35 : 0);
+}
+
+const remember = (meta, patch) => { Object.assign(meta, patch); if (meta.kept) updateSplit(meta.id, patch).then(refreshSaved).catch(() => {}); };
+
+// Hears the tune's range in the voice, and the beat, the key and the chords, after the song has opened.
+async function listen(meta, voice, all) {
+  if (!voice && !all) return;
   S.listening = true;
   changed('fit');
   const patch = {};
   if (voice) { try { patch.range = await voiceRange(voice, RATE); } catch { patch.range = null; } }
-  if (keyFrom) { try { const heard = await hearChords(keyFrom.samples, keyFrom.rate); patch.key = (heard && heard.key) || ''; } catch { patch.key = ''; } }
+  if (all) {
+    Object.assign(patch, { heard: null, key: '' });
+    try { const h = await hearSong(all); if (h) { const { scores, ...heard } = h; Object.assign(patch, { heard, key: h.key }); } } catch { /* then without chords */ }
+  }
   S.listening = false;
-  Object.assign(meta, patch);
-  if (S.song === meta) changed();
-  if (meta.kept) updateSplit(meta.id, patch).then(refreshSaved).catch(() => {});
+  remember(meta, patch);
+  if (S.song === meta) { applyBeats(); changed(); }
 }
 
-async function openSaved(id) {
-  if (['reading', 'splitting', 'finishing'].includes(S.phase)) { toast('Wait for the splitting to finish, or stop it, first.'); return; }
+async function openSaved(id, more = null) {
+  if (busyPhase()) { toast('Wait for the splitting to finish, or stop it, first.'); return; }
   await closeSong();
   S.phase = 'finishing';
   S.name = '';
@@ -234,19 +184,97 @@ async function openSaved(id) {
     changed();
     return;
   }
-  await open({ ...got.meta, kept: true }, got.parts);
+  await open({ ...got.meta, ...(more || {}), kept: true }, got.parts);
 }
 
-function wavBlob(data, rate) {
-  const n = data.length / 2, buf = new ArrayBuffer(44 + n * 4), v = new DataView(buf);
+// From the listening card: a recording it has listened to, to practise with. { take, split, title, heard, words }.
+export async function practise({ take, split, title, heard, words }, ctx) {
+  const { scores, ...plain } = heard, more = { name: title || 'Recording', heard: plain, words, key: heard.key };
+  if (split && split.meta.kept) { ctx.navigate('parts'); await openSaved(split.meta.id, more); return; }
+  if (split && split.datas) { const datas = split.datas; split.datas = null; ctx.navigate('parts'); await closeSong(); await open({ ...split.meta, ...more }, datas); return; }
+  // splitting is slow on a page that is not kept apart from other sites: open it again the other way first
+  if (!self.crossOriginIsolated && navigator.serviceWorker && navigator.serviceWorker.controller && !new URLSearchParams(location.search).has('parts') && !(await graphics())) {
+    try {
+      await keepPending({ kind: 'practise', take: take.file ? { file: take.file } : { sound: take.sound }, title, more });
+      location.replace(`${location.pathname}?parts#parts`);
+      return;
+    } catch { /* then as it is */ }
+  }
+  ctx.navigate('parts');
+  await start(take, title, more);
+}
+
+// How the beat is counted, with buttons for when that is half or twice the pace it is felt at.
+export const paceHtml = (heard, busy = false) => `<span class="tg" role="group" aria-label="How the beat is counted"><span class="tg-l">Beat</span><button type="button" class="ib" data-act="half" title="Count it half as fast" aria-label="Count it half as fast"${busy || heard.tempo < 60 ? ' disabled' : ''}>½×</button><span class="tg-v">${heard.tempo}</span><button type="button" class="ib" data-act="double" title="Count it twice as fast" aria-label="Count it twice as fast"${busy || heard.tempo > 160 ? ' disabled' : ''}>2×</button></span>`;
+
+// Plays on, counted in with one bar of clicks when that is asked for.
+async function playNow() {
+  const h = S.song.heard, count = h && S.click.count;
+  S.playing = true;
+  changed('time');
+  await S.player.play(count ? { count: h.meter, every: 60 / h.tempo / S.speed } : {});
+}
+
+// Five seconds back, but not out of a loop.
+function goBack() {
+  S.time = Math.max(S.loop && S.time >= S.loop.from ? S.loop.from : 0, S.time - 5);
+  S.player.seek(S.time);
+  changed('time');
+}
+
+// The words of the open song, found in its voice.
+async function addWords(ctx) {
+  const meta = S.song;
+  if (!meta || S.finding) return;
+  const job = await askForWords(ctx, { separated: true, change: !!meta.words });
+  if (!job || S.song !== meta || !meta.heard) return;
+  const stopper = new AbortController();
+  S.finding = { text: 'Getting ready…', value: 0, stop: () => stopper.abort() };
+  changed('follow');
+  try {
+    const i = meta.names.indexOf('vocals'), data = meta.kept ? await loadPart(meta.id, 'vocals') : await S.player.copyPart(i);
+    const found = await findWords(job, voiceOf({ names: ['vocals'] }, [data]), { signal: stopper.signal, onProgress: (text, value) => { if (S.finding) { S.finding.text = text; S.finding.value = value; changed('finding'); } } });
+    if (found) remember(meta, { words: found });
+    toast(foundNote(job, found));
+  } catch (err) { if (!err || err.code !== 'stopped') toast(failedNote(), { ms: 6000 }); }
+  forgetWords();
+  S.finding = null;
+  changed('follow');
+}
+
+// The mix as it plays now (volumes, key, speed; the loop alone, if one is set), as a file.
+async function saveNow() {
+  const meta = S.song;
+  if (!meta || S.saving !== null) return;
+  S.saving = 0;
+  changed();
+  try {
+    const wanted = gains(), names = meta.names.filter((_, i) => wanted[i] > 0), datas = [];
+    if (!names.length) throw new Error('silent');
+    for (const n of names) datas.push(meta.kept ? await loadPart(meta.id, n) : await S.player.copyPart(meta.names.indexOf(n)));
+    const { semitones, speed, loop } = S;
+    const out = await saveMix(names.map((n, i) => ({ data: datas[i], keyed: n !== 'drums' })), RATE, { gains: names.map(n => wanted[meta.names.indexOf(n)]), semitones, speed, ...(loop || {}), onProgress: v => { S.saving = v; changed('saving'); } });
+    const notes = [names.length === meta.names.length ? '' : names.length === 1 ? LABEL[names[0]].toLowerCase() : !names.includes('vocals') && names.length === meta.names.length - 1 ? 'no voice' : 'mix', semitones ? `key ${signed(semitones).replace('−', '-')}` : '', speed !== 1 ? `${Math.round(speed * 100)} percent speed` : '', loop ? `${clock(loop.from)} to ${clock(loop.to)}`.replace(/:/g, '.') : ''].filter(Boolean);
+    await saveFile(`${safeFilename(meta.name)}${notes.length ? ` (${notes.join(', ')})` : ''}.wav`, wavFile(out, RATE), 'audio/wav');
+  } catch (err) { toast(err && err.message === 'silent' ? 'Every part is muted: there is nothing to save.' : 'The mix could not be saved.'); }
+  S.saving = null;
+  changed();
+}
+
+// Sound from left and right in turn, as a WAV file.
+function wavFile(out, rate) {
+  const buf = new ArrayBuffer(44), v = new DataView(buf), bytes = out.byteLength;
   const text = (at, s) => { for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); };
-  text(0, 'RIFF'); v.setUint32(4, 36 + n * 4, true); text(8, 'WAVE');
+  text(0, 'RIFF'); v.setUint32(4, 36 + bytes, true); text(8, 'WAVE');
   text(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
   v.setUint32(24, rate, true); v.setUint32(28, rate * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true);
-  text(36, 'data'); v.setUint32(40, n * 4, true);
-  const out = new Int16Array(buf, 44, n * 2);
+  text(36, 'data'); v.setUint32(40, bytes, true);
+  return new Blob([buf, out], { type: 'audio/wav' });
+}
+function wavBlob(data, rate) {
+  const n = data.length / 2, out = new Int16Array(data.length);
   for (let i = 0; i < n; i++) { out[2 * i] = data[i]; out[2 * i + 1] = data[n + i]; }
-  return new Blob([buf], { type: 'audio/wav' });
+  return wavFile(out, rate);
 }
 
 const voiceKept = () => {
@@ -276,27 +304,33 @@ export function mountParts(el, ctx) {
 
   el.innerHTML = `<div class="page parts-page">
     <div class="page-head"><h1 class="h1">Part player</h1><span class="pp-tag">Experimental</span></div>
-    <p class="pp-lede">Open a recording of a song. Chordfolio splits it into its parts (voice, drums, bass, guitar, piano and everything else) so you can hear any of them alone or leave them out, and plays it in another key at the same speed, to suit your voice. It all happens on this device: the recording goes nowhere.</p>
+    <p class="pp-lede">Open a recording of a song. Chordfolio splits it into its parts (voice, drums, bass, guitar, piano and everything else) so you can hear any of them alone or leave them out, change its key to suit your voice, slow it down, and go over one part again and again with its chords moving along. It all happens on this device: the recording goes nowhere.</p>
     <section class="card pp-open" aria-live="polite"></section>
     <section class="card pp-player" hidden></section>
+    <section class="card pp-follow" hidden></section>
     <section class="card pp-fit" hidden></section>
     <section class="card pp-saved" hidden></section>
   </div>`;
   const $open = el.querySelector('.pp-open');
   const $player = el.querySelector('.pp-player');
+  const $follow = el.querySelector('.pp-follow');
   const $fit = el.querySelector('.pp-fit');
   const $saved = el.querySelector('.pp-saved');
+  // when Play has been scrolled out of sight, down at the chart, the small bar shows here as well
+  const seen = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(all => { const away = !all[all.length - 1].isIntersecting; if (away !== S.away) { S.away = away; drawBar(); } });
   let dragging = false;
+  let follow = null; // the moving chart, while there is one: { time, loop, parts }
+  let splitSize = '';
+  graphics().then(gpu => { splitSize = `about ${Math.round(sizeOf(splitFiles(gpu ? 'webgpu' : 'wasm')) / MB)} MB`; if (S.phase === 'pick' || S.phase === 'failed') drawOpen(); });
 
   const chooser = (label, primary = true) => `<label class="btn${primary ? ' primary' : ''}"><input type="file" accept="${ACCEPT}" class="sr" data-act="file">${label}</label>`;
 
   function drawOpen() {
-    const p = S.progress || {};
     if (S.phase === 'pick' || S.phase === 'failed') {
       $open.innerHTML = `<h2 class="h2">Open a recording</h2>
         ${S.phase === 'failed' ? `<p class="pp-error" role="alert">${esc(S.error)}</p>` : ''}
         <p class="row-btns">${chooser(S.phase === 'failed' ? 'Choose another recording…' : 'Choose a recording…')}</p>
-        <p class="muted small">MP3, M4A, WAV, OGG and most other sound files, up to ${LIMIT / 60} minutes. The first time, the splitting model (${MODEL_SIZE}) is fetched from Hugging Face; after that the browser keeps it. Splitting takes a while: from about the length of the song to a few times that, depending on the device. Keep this page open while it works; you can look at other pages of Chordfolio meanwhile.</p>`;
+        <p class="muted small">MP3, M4A, WAV, OGG and most other sound files, up to ${LIMIT / 60} minutes. The first time, the splitting model${splitSize ? ` (${splitSize})` : ''} is fetched; after that the browser keeps it. Splitting takes anything from a minute to a few times the length of the song, depending on the device. Keep this page open while it works; you can look at other pages of Chordfolio meanwhile.</p>`;
     } else if (S.phase === 'reading') {
       $open.innerHTML = `<h2 class="h2">${esc(S.name)}</h2><p class="muted">Reading the recording…</p>`;
     } else if (S.phase === 'splitting') {
@@ -313,25 +347,9 @@ export function mountParts(el, ctx) {
   }
 
   function drawProgress() {
-    if (S.phase !== 'splitting') return;
-    const p = S.progress || {};
     const $bar = $open.querySelector('.pp-progress'), $step = $open.querySelector('.pp-step');
-    if (!$bar) return;
-    let text = 'Starting…', value = 0;
-    if (p.stage === 'model') {
-      value = p.total ? 0.1 * (p.loaded / p.total) : 0;
-      text = `Fetching the splitting model: ${Math.round(p.loaded / MB)} of ${Math.round(p.total / MB)} MB (only the first time).`;
-    } else if (p.stage === 'prepare') {
-      value = 0.1;
-      text = 'Getting the model ready…';
-    } else if (p.stage === 'parts') {
-      value = 0.1 + 0.9 * (p.of ? p.done / p.of : 0);
-      text = `Splitting: ${p.done} of ${p.of} pieces done.`;
-      if (p.done > 0 && p.firstAt) {
-        const left = ((p.at - p.firstAt) / p.done) * (p.of - p.done) / 1000;
-        if (p.done < p.of) text += ` About ${left < 90 ? `${Math.max(1, Math.round(left / 10) * 10)} seconds` : `${Math.round(left / 60)} minutes`} left.`;
-      }
-    }
+    if (S.phase !== 'splitting' || !$bar) return;
+    const { text, value } = splitProgress(S.progress || {});
     $bar.value = value;
     $step.textContent = text;
   }
@@ -339,7 +357,8 @@ export function mountParts(el, ctx) {
   function drawPlayer() {
     const song = S.song;
     $player.hidden = !(S.phase === 'ready' && song);
-    if ($player.hidden) { $player.innerHTML = ''; return; }
+    if (seen) seen.disconnect();
+    if ($player.hidden) { $player.innerHTML = ''; if (S.away) { S.away = false; drawBar(); } return; }
     const anySolo = S.solo.size > 0;
     const voice = song.names.includes('vocals');
     const mix = !anySolo && !S.muted.size ? 'all' : !anySolo && S.muted.size === 1 && S.muted.has('vocals') ? 'novoice' : anySolo && S.solo.size === 1 && S.solo.has('vocals') ? 'voice' : '';
@@ -348,8 +367,16 @@ export function mountParts(el, ctx) {
       <p class="muted small">${clock(song.duration)}${song.key ? ` · key of ${esc(song.key)}` : ''}</p>
       <div class="pp-transport">
         <button type="button" class="btn primary pp-play" data-act="play"></button>
-        <input type="range" class="pp-seek" min="0" max="${song.duration.toFixed(2)}" step="0.1" value="0" aria-label="Place in the song">
+        <button type="button" class="btn" data-act="back" title="Back five seconds" aria-label="Back five seconds">−5 s</button>
+        <span class="pp-line"><input type="range" class="pp-seek" min="0" max="${song.duration.toFixed(2)}" step="0.1" value="0" aria-label="Place in the song"><i class="pp-loopmark" hidden></i></span>
         <span class="pp-time"></span>
+      </div>
+      <div class="pp-ways">
+        <span class="tg"><span class="tg-l">Speed</span><button type="button" class="ib" data-act="slower" aria-label="Slower"${S.speed <= SPEEDS[0] ? ' disabled' : ''}>−</button><span class="tg-v">${Math.round(S.speed * 100)}%</span><button type="button" class="ib" data-act="faster" aria-label="Faster"${S.speed >= SPEEDS[SPEEDS.length - 1] ? ' disabled' : ''}>+</button></span>
+        ${S.loop ? `<button type="button" class="btn small on" data-act="unloop" aria-pressed="true">Looping ${clock(S.loop.from)}–${clock(S.loop.to)} ✕</button>`
+    : S.mark !== null ? `<button type="button" class="btn small primary" data-act="loop-to">Loop from ${clock(S.mark)} to here</button><button type="button" class="btn small ghost" data-act="unloop">Cancel</button>`
+      : '<button type="button" class="btn small" data-act="loop-from">Loop from here…</button>'}
+        ${song.heard ? `<label class="check"><input type="checkbox" data-act="click"${S.click.on ? ' checked' : ''}> Click on the beat</label><label class="check"><input type="checkbox" data-act="count"${S.click.count ? ' checked' : ''}> Count in</label>` : ''}
       </div>
       ${voice ? `<div class="chips pp-mixes" role="group" aria-label="Quick mixes">
         <button type="button" class="chip" data-mix="all" aria-pressed="${mix === 'all'}">Everything</button>
@@ -374,7 +401,8 @@ export function mountParts(el, ctx) {
         <span class="pp-keyname">${S.semitones ? `${keyLabel(S.semitones)} ${plural(Math.abs(S.semitones), 'semitone')}` : 'Original key'}${key && S.semitones ? `: ${esc(key)}` : ''}</span>
         ${S.semitones ? '<button type="button" class="btn ghost small" data-act="original">Back to the original</button>' : ''}
       </div>
-      <p class="muted small">The drums keep their sound when the key changes; everything else moves together.</p>`;
+      <p class="row-btns pp-savemix"><button type="button" class="btn" data-act="save-mix"${S.saving !== null ? ' disabled' : ''}>${S.saving !== null ? `Saving… ${Math.round(100 * S.saving)}%` : `Save this mix${S.loop ? ' (the loop)' : ''}`}</button><span class="muted small">A WAV file of what you hear now: the volumes, the key and the speed.</span></p>`;
+    if (seen) seen.observe($player.querySelector('.pp-transport'));
     drawTime();
   }
 
@@ -386,6 +414,46 @@ export function mountParts(el, ctx) {
     $play.setAttribute('aria-label', S.playing ? 'Pause' : 'Play');
     if (!dragging) $seek.value = String(Math.min(S.time, S.song.duration));
     $time.textContent = `${clock(S.time)} / ${clock(S.song.duration)}`;
+    const $mark = $player.querySelector('.pp-loopmark'), from = S.loop ? S.loop.from : S.mark, to = S.loop ? S.loop.to : S.time;
+    $mark.hidden = from === null || from === undefined;
+    if (!$mark.hidden) { $mark.style.left = `${(100 * from) / S.song.duration}%`; $mark.style.width = `${Math.max(0.6, (100 * (to - from)) / S.song.duration)}%`; }
+  }
+
+  // The chords, and the words when there are any, moving along with the song.
+  function drawFollow() {
+    const song = S.song;
+    follow = null;
+    $follow.hidden = !(S.phase === 'ready' && song);
+    if ($follow.hidden) { $follow.innerHTML = ''; return; }
+    if (!song.heard) {
+      $follow.innerHTML = `<h2 class="h2">Follow along</h2><p class="muted">${S.listening ? 'Hearing the beat and the chords…' : 'No chords could be heard in this recording.'}</p>`;
+      return;
+    }
+    const parts = chartParts(song.heard, wordsForChart(song.heard, song.words)), voice = song.names.includes('vocals') && !song.faint.includes('vocals');
+    $follow.innerHTML = `<h2 class="h2">Follow along</h2>
+      <div class="fw"></div>
+      ${S.finding ? `<p class="find-status busy pp-finding">${esc(S.finding.text)}</p><progress class="hear-bar" max="1" value="${S.finding.value}"></progress><p class="row-btns"><button type="button" class="btn small" data-act="stop-words">Stop</button></p>` : `<p class="row-btns">
+        ${wordsAvailable && voice ? `<button type="button" class="btn small" data-act="words">${song.words ? 'Change the words…' : 'Add the words…'}</button>` : ''}
+        ${paceHtml(song.heard)}
+        ${song.songId && ctx.store.song(song.songId) ? `<a class="btn small" href="#song-${esc(song.songId)}">Open its chart</a>` : '<button type="button" class="btn small" data-act="to-songs">Add to my songs</button>'}
+      </p>`}
+      <p class="muted small">Press a line to play from there. The chart moves with the key.</p>`;
+    follow = mountFollow($follow.querySelector('.fw'), {
+      parts, heard: song.heard, semitones: S.semitones, prefs: ctx.store.prefs(),
+      on: { seek: t => { S.time = t; S.player.seek(t); drawTime(); follow.time(t); }, loop: i => setLoop(i === null ? null : { ...loopOf(parts, i), part: i }, true) },
+    });
+    follow.loop(S.loop && S.loop.part !== undefined ? S.loop.part : null);
+    follow.time(S.time);
+  }
+  // A part of the chart as a loop: its whole bars, from a bar line at or before its first word.
+  const loopOf = (parts, i) => { const p = parts[i], next = parts[i + 1], [from, to] = barsAround(S.song.heard, p.start, next ? Math.min(next.start, Math.max(p.end, next.start - 0.3)) : p.end); return { from, to }; };
+  function setLoop(loop, jump = false) {
+    S.loop = loop;
+    S.mark = null;
+    S.player.setLoop(loop ? loop.from : 0, loop ? loop.to : 0);
+    if (loop && (jump || S.time < loop.from || S.time > loop.to)) { S.time = loop.from; S.player.seek(loop.from); }
+    drawPlayer();
+    if (follow) follow.loop(loop && loop.part !== undefined ? loop.part : null);
   }
 
   function drawFit() {
@@ -441,18 +509,28 @@ export function mountParts(el, ctx) {
   }
 
   const draw = what => {
-    if (what === 'time') { drawTime(); return; }
+    if (what === 'time') { drawTime(); if (follow) follow.time(S.time); return; }
     if (what === 'progress') { if ($open.querySelector('.pp-progress')) drawProgress(); else drawOpen(); return; }
+    if (what === 'job') return;
+    if (what === 'follow') { drawFollow(); return; }
+    if (what === 'finding') {
+      const $s = $follow.querySelector('.pp-finding'), $b = $follow.querySelector('.hear-bar');
+      if ($s && S.finding) { $s.textContent = S.finding.text; $b.value = S.finding.value; }
+      return;
+    }
+    if (what === 'saving') { const $b = $player.querySelector('[data-act=save-mix]'); if ($b && S.saving !== null) $b.textContent = `Saving… ${Math.round(100 * S.saving)}%`; return; }
     if (what === 'saved') { drawSaved(); return; }
     if (what === 'fit') { drawFit(); return; }
     drawOpen();
     drawPlayer();
+    drawFollow();
     drawFit();
     drawSaved();
   };
   S.watchers.add(draw);
   draw();
   if (S.saved === null) refreshSaved();
+  if (S.phase === 'pick') takePending('practise').then(kept => { if (kept && S.phase === 'pick') start(kept.take, kept.title, kept.more); }).catch(() => {});
 
   const partOf = t => { const li = t.closest('[data-part]'); return li ? li.dataset.part : null; };
 
@@ -462,7 +540,35 @@ export function mountParts(el, ctx) {
     const act = t.dataset.act;
     if (act === 'stop') { if (S.ctl) S.ctl.abort(); return; }
     if (act === 'close') { await closeSong(); S.phase = 'pick'; changed(); return; }
-    if (act === 'play' && S.player) { if (S.playing) S.player.pause(); else { S.playing = true; drawTime(); await S.player.play(); } return; }
+    if (act === 'stop-words') { if (S.finding) S.finding.stop(); return; }
+    if (act === 'words') { addWords(ctx); return; }
+    if (act === 'half' || act === 'double') {
+      const heard = changeFeel(S.song.heard, act);
+      if (!heard) return;
+      remember(S.song, { heard });
+      applyBeats();
+      if (S.loop) setLoop(null);
+      drawFollow();
+      return;
+    }
+    if (act === 'to-songs') {
+      const { heard, words, name } = S.song, id = ctx.store.saveSong({ ...songFrom(heard, { title: name, ...wordsForChart(heard, words) }), id: null });
+      remember(S.song, { songId: id });
+      drawFollow();
+      toast(`Added “${name}” to your songs`, { action: 'Open', onAction: () => ctx.navigate('song-' + id) });
+      return;
+    }
+    if (act === 'play' && S.player) { if (S.playing) S.player.pause(); else await playNow(); return; }
+    if (act === 'back' && S.player) { goBack(); return; }
+    if ((act === 'slower' || act === 'faster') && S.player) {
+      const i = SPEEDS.indexOf(S.speed) + (act === 'faster' ? 1 : -1);
+      if (SPEEDS[i]) { S.speed = SPEEDS[i]; S.player.setSpeed(S.speed); drawPlayer(); }
+      return;
+    }
+    if (act === 'loop-from') { S.mark = S.time; drawPlayer(); return; }
+    if (act === 'loop-to') { if (S.time - S.mark > 0.5) setLoop({ from: S.mark, to: S.time }); else toast('Let it play on a little, then press again where the loop should end.'); return; }
+    if (act === 'unloop') { setLoop(null); return; }
+    if (act === 'save-mix') { saveNow(); return; }
     if (t.dataset.mix) {
       S.solo.clear();
       S.muted.clear();
@@ -491,6 +597,7 @@ export function mountParts(el, ctx) {
       S.semitones = act === 'original' ? 0 : act === 'fit' ? Number(t.dataset.semis) : Math.max(-12, Math.min(12, S.semitones + (act === 'up' ? 1 : -1)));
       if (S.player) S.player.setKey(S.semitones);
       drawPlayer();
+      drawFollow();
       drawFit();
       return;
     }
@@ -520,7 +627,13 @@ export function mountParts(el, ctx) {
 
   function onChange(e) {
     const t = e.target;
-    if (t.dataset.act === 'file' && t.files && t.files[0]) { start(t.files[0]); t.value = ''; return; }
+    if (t.dataset.act === 'file' && t.files && t.files[0]) { const f = t.files[0]; start({ file: f }, titleFromFile(f.name)); t.value = ''; return; }
+    if (t.dataset.act === 'click' || t.dataset.act === 'count') {
+      S.click[t.dataset.act === 'click' ? 'on' : 'count'] = t.checked;
+      local.set(KEPT_CLICK, S.click);
+      applyBeats();
+      return;
+    }
     if (t.dataset.act === 'voice') {
       const v = VOICES.find(x => x.id === t.value);
       if (v) local.set(KEPT_VOICE, { low: v.low, high: v.high });
@@ -536,6 +649,12 @@ export function mountParts(el, ctx) {
     }
   }
 
+  // a keyboard, or a pedal that sends these keys: hands stay on the instrument
+  const onKey = e => {
+    if (S.phase !== 'ready' || !S.player || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, select, textarea, button, a, [role=button], dialog') || document.querySelector('dialog[open]')) return;
+    if (e.key === ' ') { e.preventDefault(); if (S.playing) S.player.pause(); else playNow(); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
+  };
   const dragOn = e => { if (e.target.classList && e.target.classList.contains('pp-seek')) dragging = true; };
   const dragOff = () => { dragging = false; };
   el.addEventListener('click', onClick);
@@ -543,14 +662,18 @@ export function mountParts(el, ctx) {
   el.addEventListener('change', onChange);
   el.addEventListener('pointerdown', dragOn);
   window.addEventListener('pointerup', dragOff);
+  document.addEventListener('keydown', onKey);
   return {
     destroy() {
       S.watchers.delete(draw);
+      if (seen) seen.disconnect();
+      S.away = false;
       el.removeEventListener('click', onClick);
       el.removeEventListener('input', onInput);
       el.removeEventListener('change', onChange);
       el.removeEventListener('pointerdown', dragOn);
       window.removeEventListener('pointerup', dragOff);
+      document.removeEventListener('keydown', onKey);
     },
   };
 }
@@ -562,27 +685,31 @@ let barRoute = '';
 
 let barState = '';
 
+// What another page is busy with, shown in the same bar: { text, where, href }, or null.
+export function setJob(job) { S.job = job; drawBar('job'); }
+
 function drawBar(what = 'all') {
   if (!bar) return;
-  const busy = ['reading', 'splitting', 'finishing'].includes(S.phase);
-  const show = barRoute !== 'parts' && (busy || (S.phase === 'ready' && S.song));
+  const busy = busyPhase(), job = !busy && S.job && barRoute !== 'import' ? S.job : null;
+  const here = barRoute === 'parts', show = job || (busy ? !here : S.phase === 'ready' && S.song && (!here || S.away));
   bar.hidden = !show;
   document.body.classList.toggle('with-parts-bar', !!show); // room at the foot of the page for the bar
   if (!show) { barState = ''; return; }
-  const state = busy ? 'busy' : `${S.playing}/${S.semitones}/${S.song.id}`;
-  if (what === 'time' && state === barState) {
+  const state = job ? 'job' : busy ? 'busy' : `${S.playing}/${S.semitones}/${S.speed}/${S.song.id}`;
+  if (state === barState && (what === 'time' || what === 'job')) {
     const $t = bar.querySelector('.pb-time');
-    if ($t && !busy) $t.textContent = `${clock(S.time)} / ${clock(S.song.duration)}`;
+    if ($t && !busy) $t.textContent = job ? job.where : `${clock(S.time)} / ${clock(S.song.duration)}`;
     return;
   }
   barState = state;
-  if (busy) {
-    const p = S.progress || {};
-    const where = S.phase === 'splitting' && p.stage === 'parts' ? `${p.done} of ${p.of}` : '…';
-    bar.innerHTML = `<a class="pb-main" href="#parts"><span class="pb-name">Splitting ${esc(S.name)}</span><span class="pb-time">${where}</span></a>`;
+  if (job || busy) {
+    const p = S.progress || {}, where = job ? job.where : S.phase === 'splitting' && p.stage === 'parts' ? `${p.done} of ${p.of}` : '…';
+    bar.innerHTML = `<a class="pb-main" href="${job ? job.href : '#parts'}"><span class="pb-name">${job ? esc(job.text) : `Splitting ${esc(S.name)}`}</span><span class="pb-time">${where}</span></a>`;
   } else {
+    const ways = [S.semitones ? signed(S.semitones) : '', S.speed !== 1 ? `${Math.round(S.speed * 100)}%` : ''].filter(Boolean).join(' · ');
     bar.innerHTML = `<button type="button" class="pb-play" data-act="play" aria-label="${S.playing ? 'Pause' : 'Play'}">${S.playing ? '❚❚' : '▶'}</button>
-      <a class="pb-main" href="#parts"><span class="pb-name">${esc(S.song.name)}${S.semitones ? ` <small>${signed(S.semitones)}</small>` : ''}</span><span class="pb-time">${clock(S.time)} / ${clock(S.song.duration)}</span></a>`;
+      <button type="button" class="pb-back" data-act="back" aria-label="Back five seconds">−5 s</button>
+      <a class="pb-main" href="#parts"><span class="pb-name">${esc(S.song.name)}${ways ? ` <small>${ways}</small>` : ''}</span><span class="pb-time">${clock(S.time)} / ${clock(S.song.duration)}</span></a>`;
   }
 }
 
@@ -595,11 +722,13 @@ export function mountPartsBar() {
   bar.setAttribute('aria-label', 'Part player');
   document.body.append(bar);
   bar.addEventListener('click', async e => {
-    const t = e.target.closest('[data-act=play]');
+    if (barRoute === 'parts' && e.target.closest('.pb-main')) { e.preventDefault(); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    const t = e.target.closest('[data-act]');
     if (!t || !S.player) return;
-    if (S.playing) S.player.pause(); else { S.playing = true; drawBar(); await S.player.play(); }
+    if (t.dataset.act === 'back') { goBack(); return; }
+    if (S.playing) S.player.pause(); else await playNow();
   });
-  S.watchers.add(what => { if (what !== 'saved' && what !== 'fit') drawBar(what); });
+  S.watchers.add(what => { if (!['saved', 'fit', 'follow', 'finding', 'saving'].includes(what)) drawBar(what); });
 }
 
 export function partsRoute(name) {

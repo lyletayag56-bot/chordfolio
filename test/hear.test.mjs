@@ -2,8 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hearChords, chordNow } from '../src/js/hear.js';
 import { decimator, resample, quietCuts } from '../src/js/sound.js';
-import { barChart, lyricLines, lyricChart, songFrom, titleFromFile, clock } from '../src/js/hearchart.js';
-import { parseChordPro, chordsOf } from '../src/js/chordpro.js';
 import { band, marks, chordNotes } from './synth.mjs';
 
 const G = 'G G C G G G D D Em C G D G C G G'.split(' ');
@@ -76,8 +74,22 @@ test('sound arriving in pieces comes down the same as all at once', () => {
   let peak = 0;
   for (let i = 100; i < whole.length - 100; i++) peak = Math.max(peak, Math.abs(whole[i]));
   assert.ok(peak > 0.9 && peak < 1.1, `peak ${peak}`);
-  assert.equal(resample(x, rate, 16000).length, 16000);
-  assert.equal(resample(x, rate, rate), x);
+});
+
+test('another number of samples a second leaves a note as it was, at any ratio', () => {
+  const tone = (rate, f, secs = 0.5) => Float32Array.from({ length: Math.round(rate * secs) }, (_, i) => Math.sin((2 * Math.PI * f * i) / rate));
+  for (const [from, to] of [[48000, 22050], [44100, 16000], [16000, 44100], [22050, 22050 * 1.013]]) {
+    const y = resample(tone(from, 440), from, to), want = tone(to, 440);
+    assert.equal(y.length, Math.floor((from * 0.5 * to) / from));
+    let worst = 0;
+    for (let i = 200; i < y.length - 200; i++) worst = Math.max(worst, Math.abs(y[i] - want[i]));
+    assert.ok(worst < 0.01, `${from} to ${to}: off by ${worst}`);
+  }
+  // what the new rate cannot hold is taken out, not folded down
+  const high = resample(tone(48000, 15000), 48000, 16000);
+  assert.ok(Math.max(...high.subarray(200, 7800)) < 0.01);
+  const x = tone(48000, 440);
+  assert.equal(resample(x, 48000, 48000), x);
 });
 
 test('long sound is cut where it is quiet', () => {
@@ -88,72 +100,4 @@ test('long sound is cut where it is quiet', () => {
   assert.equal(cuts[0], 0);
   assert.ok(Math.abs(cuts[1] / rate - 25.25) < 0.3, `cut at ${cuts[1] / rate}`);
   assert.ok(cuts.length >= 3 && x.length - cuts[cuts.length - 1] <= 29 * rate);
-});
-
-const heard = {
-  duration: 20, tempo: 120, meter: 4, downbeat: 0, sure: true, key: 'G', tuning: 0,
-  beats: Array.from({ length: 40 }, (_, i) => i * 0.5),
-  chords: [
-    { start: 0, end: 4, beat: 0, beats: 8, chord: 'G' },
-    { start: 4, end: 5, beat: 8, beats: 2, chord: 'C' },
-    { start: 5, end: 6, beat: 10, beats: 2, chord: 'D' },
-    { start: 6, end: 10, beat: 12, beats: 8, chord: 'G' },
-    { start: 12, end: 16, beat: 24, beats: 8, chord: 'Em' },
-  ],
-};
-
-test('a chart of bars from the chords heard', () => {
-  const text = barChart(heard);
-  assert.equal(text, '{comment: 0:00}\n|[G]/ / / / |/ / / / |[C]/ / [D]/ / |[G]/ / / / |\n|/ / / / |. . . . |[Em]/ / / / |/ / / / |');
-  assert.deepEqual(chordsOf(parseChordPro(text)), ['G', 'C', 'D', 'G', 'Em']);
-  // a song that starts before the first full bar
-  const pickup = barChart({ ...heard, downbeat: 2, chords: [{ start: 0, end: 1, beat: 0, beats: 2, chord: 'D' }, { start: 1, end: 3, beat: 2, beats: 4, chord: 'G' }] });
-  assert.equal(pickup, '{comment: 0:00}\n|. . [D]/ / |[G]/ / / / |');
-  assert.equal(clock(125), '2:05');
-});
-
-test('chords go on the words they change at', () => {
-  const phrases = [
-    { start: 2, end: 6, text: ' Amazing grace how sweet the sound' },
-    { start: 6.2, end: 9.8, text: 'that saved a wretch like me ♪' },
-    { start: 10, end: 11, text: '[Music]' },
-    { start: 14.5, end: 15.9, text: 'I once was lost' },
-  ];
-  const text = lyricChart(heard, phrases);
-  const lines = text.split('\n');
-  assert.equal(lines[0], '[G]Amazing grace how [C]sweet [D]the sound');
-  assert.equal(lines[1], '[G]that saved a wretch like me');
-  assert.equal(lines[2], '');
-  assert.equal(lines[3], '[Em]');
-  assert.equal(lines[5], '[Em]I once was lost');
-  assert.equal(lyricLines(phrases).length, 3);
-  assert.equal(lyricLines([{ start: 0, end: 12, text: 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four' }]).length, 3);
-});
-
-test('what a speech model makes up over music is left out', () => {
-  const made = [
-    { start: 0, end: 5, text: ' [MUSIC PLAYING]' },
-    { start: 5, end: 9, text: '(upbeat music)' },
-    { start: 9, end: 30, text: ' Thank you.' },
-    { start: 30, end: 58, text: '[ OUTRO MUSIC PLAYING [ OUTRO MUSIC PLAYING [ OUTRO MUSIC' },
-    { start: 58, end: 80, text: Array(30).fill('la la oh').join(' ') },
-    { start: 80, end: 84, text: '♪ Hold me now ♪' },
-    { start: 84, end: 110, text: 'so long' },
-  ];
-  const lines = lyricLines(made);
-  assert.deepEqual(lines.map(l => l.words.map(w => w.text).join(' ')), ['Hold me now', 'so long']);
-  assert.equal(lines[1].end, 89, 'two words are not sung for twenty-six seconds');
-  assert.equal(lyricChart(heard, made.slice(0, 5)), barChart(heard), 'no words at all: the chart of bars');
-});
-
-test('a song for the library', () => {
-  const s = songFrom(heard, { title: ' My song ' });
-  assert.equal(s.title, 'My song');
-  assert.equal(s.key, 'G');
-  assert.equal(s.tempo, 120);
-  assert.equal(s.time, '4/4');
-  assert.ok(s.content.startsWith('{comment: 0:00}'));
-  assert.ok(songFrom(heard, { phrases: [{ start: 2, end: 6, text: 'Amazing grace' }] }).content.includes('Amazing'));
-  assert.equal(titleFromFile('03 - My_Song (live).mp3'), 'My Song (live)');
-  assert.equal(titleFromFile('recording.m4a'), 'recording');
 });

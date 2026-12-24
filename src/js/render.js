@@ -83,7 +83,10 @@ function lyricLine(line, opts) {
     if (!line.hasLyrics) return '';
     return `<div class="ln"><span class="ly">${esc(line.segments.map(s => s.lyric).join(''))}</span></div>`;
   }
-  if (!line.hasChords) return `<div class="ln"><span class="ly">${esc(line.segments.map(s => s.lyric).join(''))}</span></div>`;
+  if (!line.hasChords) {
+    const text = line.segments.map(s => s.lyric).join('');
+    return `<div class="ln${/^[\s|/.]*\|[\s|/.]*$/.test(text) ? ' bars' : ''}"><span class="ly">${esc(text)}</span></div>`; // bars with no change of chord look like the others
+  }
   if (!line.hasLyrics) {
     const chords = line.segments.filter(s => s.chord).map(s => {
       if (s.chord.startsWith('*')) return `<span class="an">${esc(s.chord.slice(1))}</span>`;
