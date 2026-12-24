@@ -871,6 +871,19 @@ if (mine()) {
   await page.waitForSelector('.song .chart');
   assert.match(await page.textContent('.song'), /Practice Tune/);
   assert.match(await page.textContent('.song .chart'), /RAIN/);
+  // and back to its recording from the song's own menu
+  await page.click('.song [data-act=more]');
+  await page.locator('.pop, .menu, [role=menu]').getByText('Practise with its recording').click();
+  await page.waitForSelector('.pp-player:not([hidden])');
+  assert.equal(await page.textContent('.pp-title'), 'Practice Tune');
+  await page.click('.pp-open [data-act=close]');
+  await go(page, 'songs');
+  await page.reload();
+  await page.locator('.rows li a', { hasText: 'Practice Tune' }).first().click();
+  await page.click('.song [data-act=more]');
+  await page.locator('.pop, .menu, [role=menu]').getByText('Practise with its recording').click();
+  await page.waitForSelector('.pp-player:not([hidden])', { timeout: 20000 });
+  assert.match(await page.textContent('.pp-follow'), /RAIN/);
   await context.close();
 }
 
@@ -908,7 +921,7 @@ if (mine()) {
   assert.equal(await page.evaluate(() => crossOriginIsolated), true);
   assert.equal(await page.inputValue('[name=hear-title]'), 'Handed over');
   assert.match(await page.textContent('.hear-facts'), /200 beats a minute/, 'as it was left');
-  assert.match(await page.textContent('.hear-pv'), /Rain came down/);
+  assert.match((await page.$$eval('.hear-pv .ly', ls => ls.map(l => l.textContent).join(''))).replace(/\s+/g, ' '), /Rain came down/);
 
   step = 'with no connection: a recording is heard, its words found, and split';
   await context.setOffline(true);

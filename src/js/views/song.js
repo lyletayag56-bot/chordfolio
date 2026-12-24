@@ -8,6 +8,7 @@ import { saveFile, canSaveFiles, chordproExt, canPrint } from '../platform.js';
 import {
   webSearch, diagramStrip, instrumentPicker, songText, songChordPro, addToSetMenu, songMenuFilename, createAutoscroll,
 } from './shared.js';
+import { recordingOf, openRecording } from './parts.js';
 
 const norm = t => ((((t % 12) + 12) % 12) + 5) % 12 - 5;
 
@@ -145,7 +146,9 @@ export function mountSong(el, ctx, songId) {
     const d = display(song);
     const links = webSearch([song.title, song.artist].filter(Boolean).join(' '));
     const fileOK = canSaveFiles();
+    const recording = await recordingOf(id);
     menu(anchor, [
+      recording && { label: 'Practise with its recording', value: 'practise' },
       { label: 'Copy chart as text', value: 'copy-text', hint: d.transpose || d.capo ? `in ${d.capo ? d.shapeKey + ' shapes' : d.key}` : '' },
       { label: 'Copy ChordPro', value: 'copy-cho' },
       fileOK && { label: 'Save as ChordPro file', value: 'save-cho' },
@@ -163,7 +166,8 @@ export function mountSong(el, ctx, songId) {
       const sid = id;
       const s = store.song(sid);
       if (!s) return;
-      if (v === 'copy-text') copyOrShow(songText(s), 'Chart');
+      if (v === 'practise') openRecording(recording, ctx);
+      else if (v === 'copy-text') copyOrShow(songText(s), 'Chart');
       else if (v === 'copy-cho') copyOrShow(songChordPro(s), 'ChordPro');
       else if (v === 'save-cho' || v === 'save-txt') {
         const cho = v === 'save-cho';

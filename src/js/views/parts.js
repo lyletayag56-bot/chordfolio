@@ -204,6 +204,17 @@ export async function practise({ take, split, title, heard, words }, ctx) {
   await start(take, title, more);
 }
 
+// The split recording a song of the library came from, where one is kept on this device: its id, or ''.
+export async function recordingOf(songId) {
+  if (!partsUsable) return '';
+  const kept = (await listSplits().catch(() => [])).find(s => s.songId === songId);
+  return kept ? kept.id : '';
+}
+export function openRecording(id, ctx) {
+  ctx.navigate('parts');
+  if (!S.song || S.song.id !== id) openSaved(id);
+}
+
 // How the beat is counted, with buttons for when that is half or twice the pace it is felt at.
 export const paceHtml = (heard, busy = false) => `<span class="tg" role="group" aria-label="How the beat is counted"><span class="tg-l">Beat</span><button type="button" class="ib" data-act="half" title="Count it half as fast" aria-label="Count it half as fast"${busy || heard.tempo < 60 ? ' disabled' : ''}>½×</button><span class="tg-v">${heard.tempo}</span><button type="button" class="ib" data-act="double" title="Count it twice as fast" aria-label="Count it twice as fast"${busy || heard.tempo > 160 ? ' disabled' : ''}>2×</button></span>`;
 

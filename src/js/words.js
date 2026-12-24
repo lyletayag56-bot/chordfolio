@@ -4,7 +4,8 @@
 // model gets about twice as many words wrong.
 //
 // Cohere Transcribe 2 Nano (Apache 2.0) hears the fourteen languages it knows, and says when each word is sung. For
-// the others there is Whisper (MIT), kept from the loops it falls into over music.
+// the others there is Whisper (MIT), kept from the loops it falls into over music: the large one (turbo) where the
+// device can carry it, which gets half as many words wrong in Tagalog, say, as the small one.
 import { inArtifact } from './platform.js';
 import { resample } from './sound.js';
 import { threads } from './runtime.js';
@@ -13,7 +14,7 @@ import { lineUp } from './lineup.js';
 const LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0-next.2';
 export const MODELS = Object.freeze({
   nano: { repo: 'onnx-community/cohere-transcribe-2.0-nano-ONNX', revision: '772ddbc4c50b683b944afd58dc48e1bbc9040797', dtype: { webgpu: 'q4f16', wasm: 'q4' }, bytes: { webgpu: 375e6, wasm: 547e6 } },
-  turbo: { repo: 'onnx-community/whisper-large-v3-turbo', revision: '360ebcde2559d60bb474678be3c1de9ef347d01a', dtype: { webgpu: 'q4f16' }, bytes: { webgpu: 566e6 } },
+  turbo: { repo: 'onnx-community/whisper-large-v3-turbo', revision: '360ebcde2559d60bb474678be3c1de9ef347d01a', dtype: { webgpu: 'q4f16', wasm: 'q4' }, bytes: { webgpu: 566e6, wasm: 762e6 } },
   small: { repo: 'onnx-community/whisper-small', revision: '36050c46d777d46dc4b5f43f6d90574fc38f8732', dtype: { wasm: 'q8' }, bytes: { wasm: 253e6 } },
 });
 
@@ -45,11 +46,20 @@ export function graphics() {
   return chip;
 }
 
+// Whether the processor can carry the large Whisper: a computer, not a phone, with memory to spare (browsers that do
+// not say how much there is are taken to have too little).
+const roomy = () => typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 4 && !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+
 // The model for a language on this device: { name, device }. lining: only to line up words that are given.
 export async function modelFor(language, { lining = false } = {}) {
-  const gpu = await graphics();
-  if (lining || knows(language)) return { name: 'nano', device: gpu ? 'webgpu' : 'wasm' };
-  return gpu ? { name: 'turbo', device: 'webgpu' } : { name: 'small', device: 'wasm' };
+  const device = (await graphics()) ? 'webgpu' : 'wasm';
+  if (lining || knows(language)) return { name: 'nano', device };
+  return { name: device === 'webgpu' || roomy() ? 'turbo' : 'small', device };
+}
+// What to try when a model will not run: the same on the processor, then the small one; null when there is no more.
+export function instead({ name, device }) {
+  if (device === 'webgpu') return { name: name === 'turbo' && !roomy() ? 'small' : name, device: 'wasm' };
+  return name === 'turbo' ? { name: 'small', device } : null;
 }
 export const modelSize = ({ name, device }) => MODELS[name].bytes[device];
 // Whether the browser has this model already (the library keeps its files in a cache of its own).
@@ -65,30 +75,33 @@ export async function wordsKept({ name, device }) {
 function wordsWorker() {
   let lib = null, hear = null, nano = false;
   // A graphics chip that miscounts gives nonsense without a word of warning. Before its answers are trusted, the
-  // model is run on a made-up sound whose answer is known.
-  const KNOWN = [0.0229, -0.0148, 0.0195, -0.0152, 0.1187, -0.0163, -0.9099, -0.0871];
+  // model is run on a made-up sound: what it should make of it is known, here at eight places far apart.
+  const KNOWN = {
+    nano: { rows: 200, cols: 128, step: 263, within: 0.02, wave: (f, m) => Math.sin(0.07 * f + 0.11 * m) + 0.6 * Math.cos(0.23 * f - 0.05 * m) - 0.3, answers: [0.0229, -0.0148, 0.0195, -0.0152, 0.1187, -0.0163, -0.9099, -0.0871] },
+    turbo: { rows: 128, cols: 3000, step: 7919, within: 0.05, wave: (m, f) => 0.5 * Math.sin(0.07 * f + 0.11 * m) + 0.3 * Math.cos(0.023 * f - 0.05 * m) - 0.2, answers: [-0.1245, 0.6604, 0.2897, 0.2979, 0.0742, 0.0602, 0.3821, -0.3333] },
+  };
   const half = v => {
     const s = v >> 15 ? -1 : 1, e = (v >> 10) & 31, m = v & 1023;
     return e === 31 ? NaN : e ? s * 2 ** (e - 15) * (1 + m / 1024) : s * 2 ** -14 * (m / 1024);
   };
   const values = async t => { const d = t.getData ? await t.getData() : t.data; return d instanceof Uint16Array ? i => half(d[i]) : i => Number(d[i]); };
-  async function sound() {
-    const F = 200, x = new Float32Array(F * 128);
-    for (let f = 0; f < F; f++) for (let m = 0; m < 128; m++) x[f * 128 + m] = Math.sin(0.07 * f + 0.11 * m) + 0.6 * Math.cos(0.23 * f - 0.05 * m) - 0.3;
-    const out = (await hear.model.sessions.model.run({ input_features: new lib.Tensor('float32', x, [1, F, 128]).ort_tensor })).last_hidden_state;
+  async function sound({ rows, cols, step, within, wave, answers }) {
+    const x = new Float32Array(rows * cols);
+    for (let a = 0; a < rows; a++) for (let b = 0; b < cols; b++) x[a * cols + b] = wave(a, b);
+    const out = (await hear.model.sessions.model.run({ input_features: new lib.Tensor('float32', x, [1, rows, cols]).ort_tensor })).last_hidden_state;
     const at = await values(out), n = out.dims.reduce((a, b) => a * b, 1);
-    return KNOWN.every((v, i) => Math.abs(at((i * 263) % n) - v) < 0.02);
+    return answers.every((v, i) => Math.abs(at((i * step) % n) - v) < within);
   }
 
   async function load(m) {
     lib = await import(m.lib);
     lib.env.backends.onnx.wasm.numThreads = m.threads;
-    nano = m.nano;
+    nano = m.name === 'nano';
     hear = await lib.pipeline('automatic-speech-recognition', m.repo, {
       revision: m.revision, dtype: m.dtype, device: m.device,
       progress_callback: p => { if (p.status === 'progress_total') self.postMessage({ type: 'loading', loaded: p.loaded, total: p.total }); },
     });
-    if (m.device === 'webgpu' && nano && !(await sound())) throw new Error('This graphics chip does not give the right answers.');
+    if (m.device === 'webgpu' && !(await sound(KNOWN[m.name]))) throw new Error('This graphics chip does not give the right answers.');
   }
 
   // One piece of singing: [{ text, start, end }] in seconds from its start; phrases rather than words from Whisper.
@@ -163,7 +176,7 @@ function start(which, onLoading) {
     worker.addEventListener('error', e => fail(e.message));
     // A test may stand in its own library (see test/smoke.mjs).
     const lib = (typeof window !== 'undefined' && window.__chordfolioWordsTest) || LIB;
-    worker.postMessage({ type: 'load', lib, repo: spec.repo, revision: spec.revision, dtype: spec.dtype[which.device], device: which.device, nano: which.name === 'nano', threads: threads() });
+    worker.postMessage({ type: 'load', lib, repo: spec.repo, revision: spec.revision, dtype: spec.dtype[which.device], device: which.device, name: which.name, threads: threads() });
   });
   mine.ready.catch(() => {});
   held = mine;
@@ -181,8 +194,8 @@ const ask = (worker, message, transfer = []) => new Promise((resolve, reject) =>
   worker.postMessage({ ...message, id }, transfer);
 });
 
-// Gets a model ready, on the graphics chip where there is one that can be trusted, else on the processor; then runs
-// work(worker). Aborting the signal ends it at once.
+// Gets a model ready, or the next best that will run (see instead); then runs work(worker, which), which being the model
+// it came to. Aborting the signal ends it at once.
 async function withModel(which, { onProgress, signal }, work) {
   if (signal && signal.aborted) throw stopped();
   let giveUp;
@@ -192,15 +205,18 @@ async function withModel(which, { onProgress, signal }, work) {
   const race = p => Promise.race([p, abort]);
   try {
     onProgress({ stage: 'model', loaded: 0, total: 0 });
-    let mine = start(which, (loaded, total) => onProgress({ stage: 'model', loaded, total }));
-    try { await race(mine.ready); } catch (err) {
-      if (err.code === 'stopped' || which.device !== 'webgpu') throw err;
-      const plain = which.name === 'turbo' ? 'small' : which.name;
-      chip = Promise.resolve(false);
-      mine = start({ name: plain, device: 'wasm' }, (loaded, total) => onProgress({ stage: 'model', loaded, total }));
-      await race(mine.ready);
+    const loading = (loaded, total) => onProgress({ stage: 'model', loaded, total });
+    for (let now = which; ;) {
+      const mine = start(now, loading);
+      try { await race(mine.ready); } catch (err) {
+        const next = err.code === 'stopped' ? null : instead(now);
+        if (!next) throw err;
+        if (now.device === 'webgpu') chip = Promise.resolve(false); // not to be asked again
+        now = next;
+        continue;
+      }
+      return await race(work(mine.worker, now));
     }
-    return await race(work(mine.worker));
   } finally {
     if (signal) signal.removeEventListener('abort', giveUp);
   }

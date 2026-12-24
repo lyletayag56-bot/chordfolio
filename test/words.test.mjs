@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { singing, hearAll, timed, modelFor, modelSize, MODELS, LANGUAGES } from '../src/js/words.js';
+import { singing, hearAll, timed, modelFor, instead, modelSize, MODELS, LANGUAGES } from '../src/js/words.js';
 
 const RATE = 16000;
 // A voice that sings in these stretches (seconds) and is all but silent between them.
@@ -69,6 +69,11 @@ test('the model depends on the language, and each has a pinned copy and a size',
   assert.deepEqual(await modelFor('en'), { name: 'nano', device: 'wasm' });
   assert.deepEqual(await modelFor('tl'), { name: 'small', device: 'wasm' });
   assert.deepEqual(await modelFor('tl', { lining: true }), { name: 'nano', device: 'wasm' });
+  // what is tried when one will not run, down to one that every device can carry
+  const chain = from => { const out = []; for (let w = from; w; w = instead(w)) out.push(`${w.name} ${w.device}`); return out; };
+  assert.deepEqual(chain({ name: 'nano', device: 'webgpu' }), ['nano webgpu', 'nano wasm']);
+  assert.deepEqual(chain({ name: 'turbo', device: 'webgpu' }), ['turbo webgpu', 'small wasm']);
+  assert.deepEqual(chain({ name: 'turbo', device: 'wasm' }), ['turbo wasm', 'small wasm']);
   for (const m of Object.values(MODELS)) {
     assert.match(m.revision, /^[0-9a-f]{40}$/);
     for (const device of Object.keys(m.dtype)) assert.ok(m.bytes[device] > 1e8);

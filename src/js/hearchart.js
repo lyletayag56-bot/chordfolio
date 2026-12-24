@@ -75,7 +75,7 @@ export function barChart(heard) {
 // What a speech model writes when there is no singing to hear: nothing but marks, or one of the stock lines
 // it falls back on over music.
 const NOT_WORDS = /^[\s♪♫*.,!?\-–—…"'“”]*$/;
-const STOCK = /^(thank you|thanks|thank you (very|so) much|thanks for watching|thank you for watching|you|bye|bye[- ]bye|subtitles by .*|.*amara\.org.*)[.!]*$/i;
+const STOCK = /^(thank you|thanks|thank you (very|so) much|thanks for watching|thank you for watching|you|bye|bye[- ]bye|subtitles by .*|.*amara\.org.*|(the )?(intro|outro|music|instrumental|interlude|applause|laughter|silence))[.!]*$/i;
 // "[MUSIC PLAYING]", "(upbeat music)": a description, not words. The closing mark is sometimes missing.
 const tidy = text => String(text || '').replace(/[♪♫]/g, ' ').replace(/\[[^[\]]*\]?/g, ' ').replace(/\([^()]*\)?/g, ' ').replace(/\s+/g, ' ').trim();
 // the same few words over and over, far past what a song does: the model going round in circles

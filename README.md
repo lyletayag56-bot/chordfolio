@@ -148,19 +148,22 @@ player, which is slower but leaves far fewer words wrong, and the song then open
 
 - **Listen for them.** A speech model (`src/js/words.js`) hears the singing, piece by piece between the pauses. For
   English, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Greek, Arabic, Vietnamese, Chinese, Japanese and
-  Korean it is Cohere Transcribe 2 Nano; for other languages, Tagalog among them, it is Whisper (the large turbo model
-  where there is a graphics chip, else the small one). On 20 English songs with a full band, whose words were checked
-  by hand, 24 words in 100 were wrong, missing or made up. The Whisper base model used before got more words wrong than
-  there were words (147 in 100, most of them made up over music). Three Spanish songs gave 28 in 100. Whisper in other
-  languages has not been marked on singing. Read the words against the song before you use them.
+  Korean it is Cohere Transcribe 2 Nano; for other languages, Tagalog among them, it is Whisper: the large turbo model
+  where there is a graphics chip, or a computer with 8 GB of memory or more, else the small one. On 20 English songs
+  with a full band, whose words were checked by hand, 24 words in 100 were wrong, missing or made up. The Whisper base
+  model used before got more words wrong than there were words (147 in 100, most of them made up over music). Three
+  Spanish songs gave 28 in 100. On 24 spoken Tagalog sentences the large Whisper got 14 words in 100 wrong and the small
+  one 29; singing is harder, and no Tagalog songs with checked words were at hand to mark it on. Read the words against
+  the song before you use them.
 - **I have the words.** Paste them, or a chord sheet, or take them from one of your songs. They are found in the
   singing (`src/js/lineup.js`), so nothing is misheard and the chords land on the right syllables. Nine words in ten
-  are placed within 0.3 seconds of where they are sung. A chorus that comes back needs writing only once.
+  are placed within 0.3 seconds of where they are sung. A chorus that comes back needs writing only once. This works
+  for languages the model does not know, too: 14 written Tagalog lines were all found where they were spoken.
 
 Lines are broken where the singer rests, and words that come back are taken for the chorus.
 
 The speech model is fetched once from huggingface.co and kept by the browser: about 375 MB where the page can use a
-graphics chip (WebGPU), 550 MB where it cannot, 250 to 570 MB for Whisper; the page says how much before it starts.
+graphics chip (WebGPU), 550 MB where it cannot, 250 to 760 MB for Whisper; the page says how much before it starts.
 On a computer without a graphics chip a four-minute song takes roughly five to ten minutes, splitting included. With
 one it should be a good deal quicker, but that has not been timed. Chordfolio checks that the graphics chip gives right
 answers before it trusts it, and uses the processor otherwise.
@@ -207,6 +210,7 @@ twice; **Kept on this device** lists them, to open again or delete.
   the chord sounding now, the next one, and where in the bar it is. Press a line to play from there. **½×** and **2×**
   set the beat right when it is counted at the wrong pace.
 - **Space** plays and pauses and the **left arrow** goes back five seconds, so a pedal that sends those keys works too.
+- A song that was added to your library from its recording has **Practise with its recording** in its **More** menu.
 - **Save this mix** makes a WAV file of what you hear: the volumes, the key, the speed, and the loop if one is set. A
   song without its voice, two semitones down, is a backing track.
 
