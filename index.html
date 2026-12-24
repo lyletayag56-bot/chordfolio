@@ -9003,11 +9003,11 @@ async function askForWords(ctx, { separated = false, change = false } = {}) {
 // Does what askForWords gave. onProgress(text, how far from 0 to 1). Gives { phrases } as they were heard, or
 // { placed, lines } for words that were given (see placedParts in hearchart.js); null when nothing was found.
 async function findWords(job, voice, { signal, onProgress = () => {} } = {}) {
-  const mb = n => Math.round(n / 1e6);
+  const mb = n => Math.round(n / 1e6), kept = await wordsKept(await modelFor(job.language, { lining: !!job.text }));
   const options = {
     signal, language: job.language,
     onProgress: q => {
-      if (q.stage === 'model') onProgress(q.total ? `Fetching the speech model: ${mb(q.loaded)} of ${mb(q.total)} MB (only the first time).` : 'Getting the speech model ready…', q.total ? (0.3 * q.loaded) / q.total : 0);
+      if (q.stage === 'model') onProgress(q.total && !kept ? `Fetching the speech model: ${mb(q.loaded)} of ${mb(q.total)} MB (only the first time).` : 'Getting the speech model ready…', q.total ? (0.3 * q.loaded) / q.total : 0);
       else onProgress(`${job.text ? 'Finding where your words are sung' : 'Hearing the words'}: part ${Math.min(q.of, q.done + 1)} of ${q.of}`, 0.3 + (0.7 * q.done) / q.of);
     },
   };
